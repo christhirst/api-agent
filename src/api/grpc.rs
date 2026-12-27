@@ -24,9 +24,9 @@ use crate::proto::{
     AgentEventProto, AgentRunProto, AgentSessionProto, ChatMessageProto, DeleteAppRequest,
     DeleteResponse, DiscoverAppToolsRequest, DiscoverAppToolsResponse, DiscoveredToolProto,
     GetAppRequest, GetRunRequest, GetSessionRequest, ListAppsRequest, ListAppsResponse,
-    ListRunsRequest, ListRunsResponse, ListSessionsRequest, ListSessionsResponse,
-    ListToolsRequest, ListToolsResponse, ManagedAppProto, RegisterAppRequest, RunAgentRequest,
-    ToolCallRecordProto, UpdateAppRequest,
+    ListRunsRequest, ListRunsResponse, ListSessionsRequest, ListSessionsResponse, ListToolsRequest,
+    ListToolsResponse, ManagedAppProto, RegisterAppRequest, RunAgentRequest, ToolCallRecordProto,
+    UpdateAppRequest,
 };
 use crate::traits::AppServices;
 
@@ -44,7 +44,9 @@ impl ApiAgentGrpcService {
 
 fn parse_optional_protocol(raw: Option<&str>) -> Result<Option<Protocol>, Status> {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(s) => Protocol::from_str(s).map(Some).map_err(Status::invalid_argument),
+        Some(s) => Protocol::from_str(s)
+            .map(Some)
+            .map_err(Status::invalid_argument),
         None => Ok(None),
     }
 }
@@ -262,7 +264,12 @@ impl ApiAgentService for ApiAgentGrpcService {
         request: Request<RunAgentRequest>,
     ) -> Result<Response<AgentRunProto>, Status> {
         let input = run_request_to_input(request.into_inner())?;
-        let run = self.services.agent.run_agent(input).await.map_err(Status::from)?;
+        let run = self
+            .services
+            .agent
+            .run_agent(input)
+            .await
+            .map_err(Status::from)?;
         Ok(Response::new(run_to_proto(run)?))
     }
 
@@ -295,13 +302,12 @@ impl ApiAgentService for ApiAgentGrpcService {
         let protocol = Protocol::from_str(&req.protocol).map_err(Status::invalid_argument)?;
         let raw_value: Value = serde_json::from_str(&req.config_json)
             .map_err(|err| Status::invalid_argument(format!("invalid config_json: {err}")))?;
-        let config = AppProtocolConfig::from_protocol_and_value(protocol, raw_value).map_err(
-            |err| {
+        let config =
+            AppProtocolConfig::from_protocol_and_value(protocol, raw_value).map_err(|err| {
                 Status::invalid_argument(format!(
                     "config_json does not match protocol '{protocol}': {err}"
                 ))
-            },
-        )?;
+            })?;
         let input = CreateAppInput {
             slug: req.slug,
             name: req.name,

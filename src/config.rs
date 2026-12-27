@@ -206,7 +206,13 @@ impl AppConfig {
         config_dir: impl AsRef<Path>,
         env_name: Option<&str>,
     ) -> Result<Self, ConfigError> {
-        Self::build_from_dir(config_dir, env_name, Environment::with_prefix("API_AGENT").separator("__").try_parsing(true))
+        Self::build_from_dir(
+            config_dir,
+            env_name,
+            Environment::with_prefix("API_AGENT")
+                .separator("__")
+                .try_parsing(true),
+        )
     }
 
     fn build_from_dir(
@@ -232,10 +238,7 @@ impl AppConfig {
 
     /// Load layered configuration from disk/environment and apply any CLI overrides.
     pub fn load_with_cli(cli: &CliArgs) -> Result<Self, ConfigError> {
-        let env_name = cli
-            .env
-            .clone()
-            .or_else(|| std::env::var("RUN_MODE").ok());
+        let env_name = cli.env.clone().or_else(|| std::env::var("RUN_MODE").ok());
         let mut cfg = Self::load_from_dir(&cli.config_dir, env_name.as_deref())?;
         cfg.apply_cli(cli);
         Ok(cfg)
@@ -348,7 +351,10 @@ mod tests {
     fn loads_repo_embedded_overlay() {
         let cfg = AppConfig::build_from_dir("config", Some("embedded"), empty_env()).unwrap();
         assert_eq!(cfg.surreal.storage, StorageMode::Embedded);
-        assert_eq!(cfg.effective_surreal_url(), "surrealkv://./data/api-agent.db");
+        assert_eq!(
+            cfg.effective_surreal_url(),
+            "surrealkv://./data/api-agent.db"
+        );
     }
 
     #[test]
@@ -390,8 +396,7 @@ temperature = 0.5
         )
         .unwrap();
 
-        let cfg =
-            AppConfig::build_from_dir(dir.path(), Some("embedded"), empty_env()).unwrap();
+        let cfg = AppConfig::build_from_dir(dir.path(), Some("embedded"), empty_env()).unwrap();
         assert_eq!(cfg.surreal.storage, StorageMode::Embedded);
         assert_eq!(cfg.effective_surreal_url(), "surrealkv:///tmp/test.db");
         assert_eq!(cfg.llm.api_key.as_deref(), Some("sk-local"));
@@ -403,9 +408,18 @@ temperature = 0.5
     #[test]
     fn env_and_cli_override_files() {
         let mut map = HashMap::new();
-        map.insert("API_AGENT__SERVER__HTTP_ADDR".to_string(), "127.0.0.1:9090".to_string());
-        map.insert("API_AGENT__SERVER__MCP_STDIO".to_string(), "true".to_string());
-        map.insert("API_AGENT__SURREAL__URL".to_string(), "ws://env:8000".to_string());
+        map.insert(
+            "API_AGENT__SERVER__HTTP_ADDR".to_string(),
+            "127.0.0.1:9090".to_string(),
+        );
+        map.insert(
+            "API_AGENT__SERVER__MCP_STDIO".to_string(),
+            "true".to_string(),
+        );
+        map.insert(
+            "API_AGENT__SURREAL__URL".to_string(),
+            "ws://env:8000".to_string(),
+        );
         map.insert("API_AGENT__LLM__API_KEY".to_string(), "sk-env".to_string());
         map.insert("API_AGENT__LLM__MAX_STEPS".to_string(), "20".to_string());
         let env_source = Environment::with_prefix("API_AGENT")

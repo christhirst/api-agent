@@ -127,11 +127,7 @@ pub trait AgentService: Send + Sync {
         protocol: Option<Protocol>,
         enabled_only: bool,
     ) -> AppResult<Vec<ManagedApp>>;
-    async fn update_app(
-        &self,
-        id_or_slug: &str,
-        input: UpdateAppInput,
-    ) -> AppResult<ManagedApp>;
+    async fn update_app(&self, id_or_slug: &str, input: UpdateAppInput) -> AppResult<ManagedApp>;
     async fn delete_app(&self, id_or_slug: &str) -> AppResult<String>;
 
     async fn discover_app_tools(&self, id_or_slug: &str) -> AppResult<Vec<DiscoveredTool>>;

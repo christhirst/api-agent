@@ -69,7 +69,9 @@ impl FromStr for Protocol {
             "http" | "rest" => Ok(Self::Http),
             "grpc" => Ok(Self::Grpc),
             "mcp" => Ok(Self::Mcp),
-            other => Err(format!("unsupported protocol '{other}' (expected http, grpc, or mcp)")),
+            other => Err(format!(
+                "unsupported protocol '{other}' (expected http, grpc, or mcp)"
+            )),
         }
     }
 }
@@ -272,7 +274,10 @@ impl AppProtocolConfig {
     }
 
     /// Parses a protocol-specific JSON config object given an explicit `Protocol`.
-    pub fn from_protocol_and_value(protocol: Protocol, value: Value) -> Result<Self, serde_json::Error> {
+    pub fn from_protocol_and_value(
+        protocol: Protocol,
+        value: Value,
+    ) -> Result<Self, serde_json::Error> {
         match protocol {
             Protocol::Http => serde_json::from_value(value).map(Self::Http),
             Protocol::Grpc => serde_json::from_value(value).map(Self::Grpc),

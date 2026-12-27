@@ -63,7 +63,10 @@ struct HttpMockState {
     last_auth: Arc<Mutex<Option<String>>>,
 }
 
-fn check_bearer(state: &HttpMockState, headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>)> {
+fn check_bearer(
+    state: &HttpMockState,
+    headers: &HeaderMap,
+) -> Result<(), (StatusCode, Json<Value>)> {
     let auth = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -168,11 +171,7 @@ async fn http_create_user(
         "name": body.get("name").cloned().unwrap_or(Value::Null),
         "email": body.get("email").cloned().unwrap_or(Value::Null),
     });
-    state
-        .users
-        .lock()
-        .unwrap()
-        .insert(id, user.clone());
+    state.users.lock().unwrap().insert(id, user.clone());
     Ok((StatusCode::CREATED, Json(user)))
 }
 
@@ -513,8 +512,14 @@ async fn grpc_connector_discovers_via_reflection_v1_and_invokes() {
     let connector = GrpcConnector::new();
     let tools = connector.discover_tools(&app).await.unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
-    assert!(names.contains(&"ApiAgentService_GetApp"), "tools: {names:?}");
-    assert!(names.contains(&"ApiAgentService_ListApps"), "tools: {names:?}");
+    assert!(
+        names.contains(&"ApiAgentService_GetApp"),
+        "tools: {names:?}"
+    );
+    assert!(
+        names.contains(&"ApiAgentService_ListApps"),
+        "tools: {names:?}"
+    );
     // Streaming RPC and reflection services must be skipped.
     assert!(!names.iter().any(|n| n.contains("StreamAgent")));
     assert!(!names.iter().any(|n| n.contains("reflection")));
@@ -676,9 +681,7 @@ impl ServerHandler for MockMcpServer {
                 let payload = json!({ "sum": a + b }).to_string();
                 Ok(CallToolResult::success(vec![ContentBlock::text(payload)]).into())
             }
-            "always_fail" => {
-                Ok(CallToolResult::error(vec![ContentBlock::text("boom")]).into())
-            }
+            "always_fail" => Ok(CallToolResult::error(vec![ContentBlock::text("boom")]).into()),
             other => Err(McpError::invalid_params(
                 format!("unknown tool: {other}"),
                 None,

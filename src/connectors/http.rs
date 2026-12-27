@@ -60,9 +60,8 @@ impl HttpConnector {
     ) -> AppResult<RequestBuilder> {
         let mut header_map = HeaderMap::new();
         for (k, v) in headers {
-            let name = HeaderName::from_bytes(k.as_bytes()).map_err(|e| {
-                AppError::BadRequest(format!("invalid header name '{k}': {e}"))
-            })?;
+            let name = HeaderName::from_bytes(k.as_bytes())
+                .map_err(|e| AppError::BadRequest(format!("invalid header name '{k}': {e}")))?;
             let value = HeaderValue::from_str(v).map_err(|e| {
                 AppError::BadRequest(format!("invalid header value for '{k}': {e}"))
             })?;
@@ -119,7 +118,9 @@ impl HttpConnector {
         let req = Self::apply_auth_and_headers(req, cfg.auth.as_ref(), &cfg.default_headers)?;
 
         let resp = req.send().await.map_err(|e| {
-            AppError::Connector(format!("failed to fetch OpenAPI spec from '{resolved_url}': {e}"))
+            AppError::Connector(format!(
+                "failed to fetch OpenAPI spec from '{resolved_url}': {e}"
+            ))
         })?;
         let status = resp.status();
         let text = resp.text().await.map_err(|e| {
@@ -199,7 +200,14 @@ impl HttpConnector {
         seen_names: &mut HashSet<String>,
     ) -> DiscoveredTool {
         let base_name = sanitize_identifier(&op.name);
-        let name = unique_name(if base_name.is_empty() { "operation" } else { &base_name }, seen_names);
+        let name = unique_name(
+            if base_name.is_empty() {
+                "operation"
+            } else {
+                &base_name
+            },
+            seen_names,
+        );
         let method = op.method.trim().to_ascii_uppercase();
         let path_params = extract_path_placeholders(&op.path_template);
         let path_set: HashSet<&str> = path_params.iter().map(String::as_str).collect();
@@ -318,9 +326,8 @@ impl Connector for HttpConnector {
                 .unwrap_or("GET")
                 .trim()
                 .to_ascii_uppercase();
-            let http_method = Method::from_bytes(m_str.as_bytes()).map_err(|e| {
-                AppError::BadRequest(format!("invalid HTTP method '{m_str}': {e}"))
-            })?;
+            let http_method = Method::from_bytes(m_str.as_bytes())
+                .map_err(|e| AppError::BadRequest(format!("invalid HTTP method '{m_str}': {e}")))?;
             let path = args.get("path").and_then(Value::as_str).unwrap_or("/");
             let url = join_url(&cfg.base_url, path);
 
@@ -392,9 +399,7 @@ impl Connector for HttpConnector {
                     .input_schema
                     .get("properties")
                     .and_then(Value::as_object)
-                    .map(|props| {
-                        props.contains_key("body") && props.len() > 1
-                    })
+                    .map(|props| props.contains_key("body") && props.len() > 1)
                     .unwrap_or(false);
 
                 if remaining.is_empty() {
@@ -635,24 +640,29 @@ fn parse_openapi_tools(
                     if let Some(raw_schema) = media.and_then(|m| m.get("schema")) {
                         let mut sv = HashSet::new();
                         let body_schema = resolve_schema(root, raw_schema, &mut sv, 0);
-                        let rb_required = rb
-                            .get("required")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
+                        let rb_required =
+                            rb.get("required").and_then(Value::as_bool).unwrap_or(false);
 
                         let can_flatten = body_schema
                             .get("properties")
                             .and_then(Value::as_object)
-                            .map(|bprops| !bprops.is_empty() && bprops.keys().all(|k| !properties.contains_key(k)))
+                            .map(|bprops| {
+                                !bprops.is_empty()
+                                    && bprops.keys().all(|k| !properties.contains_key(k))
+                            })
                             .unwrap_or(false);
 
                         if can_flatten {
-                            if let Some(bprops) = body_schema.get("properties").and_then(Value::as_object) {
+                            if let Some(bprops) =
+                                body_schema.get("properties").and_then(Value::as_object)
+                            {
                                 for (k, v) in bprops {
                                     properties.insert(k.clone(), v.clone());
                                 }
                             }
-                            if let Some(breq) = body_schema.get("required").and_then(Value::as_array) {
+                            if let Some(breq) =
+                                body_schema.get("required").and_then(Value::as_array)
+                            {
                                 for r in breq.iter().filter_map(Value::as_str) {
                                     if !required.contains(&r.to_string()) {
                                         required.push(r.to_string());
@@ -714,12 +724,7 @@ fn lookup_json_pointer<'a>(root: &'a Value, pointer: &str) -> Option<&'a Value> 
     Some(curr)
 }
 
-fn resolve_ref(
-    root: &Value,
-    value: &Value,
-    visiting: &mut HashSet<String>,
-    depth: usize,
-) -> Value {
+fn resolve_ref(root: &Value, value: &Value, visiting: &mut HashSet<String>, depth: usize) -> Value {
     if depth >= MAX_REF_DEPTH {
         return json!({ "type": "object" });
     }
@@ -822,9 +827,7 @@ fn resolve_schema(
                 }
             }
             "items" => resolve_schema(root, v, visiting, depth + 1),
-            "additionalProperties" if v.is_object() => {
-                resolve_schema(root, v, visiting, depth + 1)
-            }
+            "additionalProperties" if v.is_object() => resolve_schema(root, v, visiting, depth + 1),
             "oneOf" | "anyOf" => {
                 if let Some(arr) = v.as_array() {
                     Value::Array(

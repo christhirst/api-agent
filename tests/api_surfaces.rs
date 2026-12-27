@@ -30,10 +30,10 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, oneshot};
 use tokio_stream::wrappers::TcpListenerStream;
+use tonic_reflection::pb::v1::ServerReflectionRequest;
 use tonic_reflection::pb::v1::server_reflection_client::ServerReflectionClient;
 use tonic_reflection::pb::v1::server_reflection_request::MessageRequest;
 use tonic_reflection::pb::v1::server_reflection_response::MessageResponse;
-use tonic_reflection::pb::v1::ServerReflectionRequest;
 use tower::ServiceExt as _;
 
 #[derive(Default)]
@@ -331,11 +331,7 @@ impl AgentService for MockService {
         Repository::list_apps(self, protocol, enabled_only).await
     }
 
-    async fn update_app(
-        &self,
-        id_or_slug: &str,
-        input: UpdateAppInput,
-    ) -> AppResult<ManagedApp> {
+    async fn update_app(&self, id_or_slug: &str, input: UpdateAppInput) -> AppResult<ManagedApp> {
         let mut st = self.state.lock().await;
         let key = st
             .find_app_key(id_or_slug)
@@ -578,15 +574,8 @@ async fn http_rest_form_sse_openapi_and_cors() {
         .to_str()
         .unwrap();
     assert!(ct.starts_with("text/event-stream"));
-    let sse_text = String::from_utf8(
-        res.into_body()
-            .collect()
-            .await
-            .unwrap()
-            .to_bytes()
-            .to_vec(),
-    )
-    .unwrap();
+    let sse_text =
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     assert!(sse_text.contains("event: run_started"));
     assert!(sse_text.contains("event: thinking"));
     assert!(sse_text.contains("event: completed"));
@@ -603,15 +592,8 @@ async fn http_rest_form_sse_openapi_and_cors() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    let sse_text = String::from_utf8(
-        res.into_body()
-            .collect()
-            .await
-            .unwrap()
-            .to_bytes()
-            .to_vec(),
-    )
-    .unwrap();
+    let sse_text =
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     assert!(sse_text.contains("Echo: stream json"));
 
     // 7. Apps CRUD + secret redaction + discover + tools
@@ -741,7 +723,11 @@ async fn http_rest_form_sse_openapi_and_cors() {
 
     let res = router
         .clone()
-        .oneshot(Request::get("/api/v1/sessions").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::get("/api/v1/sessions")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -986,10 +972,7 @@ async fn grpc_unary_stream_reflection_and_grpc_web() {
         enabled_only: None,
     }
     .encode_to_vec();
-    let http_client = reqwest::Client::builder()
-        .http1_only()
-        .build()
-        .unwrap();
+    let http_client = reqwest::Client::builder().http1_only().build().unwrap();
     let web_resp = http_client
         .post(format!("{endpoint}/api_agent.v1.ApiAgentService/ListApps"))
         .header("content-type", "application/grpc-web+proto")
@@ -1033,9 +1016,7 @@ async fn grpc_unary_stream_reflection_and_grpc_web() {
 
     // DeleteApp cleanup
     let deleted = client
-        .delete_app(DeleteAppRequest {
-            id_or_slug: reg.id,
-        })
+        .delete_app(DeleteAppRequest { id_or_slug: reg.id })
         .await
         .unwrap()
         .into_inner();

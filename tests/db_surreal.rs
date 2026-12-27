@@ -287,7 +287,7 @@ async fn tools_replace_filter_and_cascade_delete_with_app() {
         .await
         .unwrap();
     assert_eq!(saved.len(), 2);
-    repo.replace_app_tools(&grpc_app.id, &[tg.clone()])
+    repo.replace_app_tools(&grpc_app.id, std::slice::from_ref(&tg))
         .await
         .unwrap();
 
@@ -296,7 +296,10 @@ async fn tools_replace_filter_and_cascade_delete_with_app() {
 
     assert_eq!(repo.list_all_tools(None).await.unwrap().len(), 3);
     assert_eq!(
-        repo.list_all_tools(Some(Protocol::Http)).await.unwrap().len(),
+        repo.list_all_tools(Some(Protocol::Http))
+            .await
+            .unwrap()
+            .len(),
         2
     );
     assert_eq!(
@@ -306,7 +309,7 @@ async fn tools_replace_filter_and_cascade_delete_with_app() {
 
     // Replace removes old tools for that app without touching other apps
     let t_new = sample_http_tool("tool-4", &http_app, "list_orders");
-    repo.replace_app_tools(&http_app.id, &[t_new.clone()])
+    repo.replace_app_tools(&http_app.id, std::slice::from_ref(&t_new))
         .await
         .unwrap();
     assert_eq!(
@@ -332,7 +335,7 @@ async fn tools_replace_filter_and_cascade_delete_with_app() {
     );
 
     // Re-populate then delete app by slug to verify cascade delete
-    repo.replace_app_tools(&http_app.id, &[t_new.clone()])
+    repo.replace_app_tools(&http_app.id, std::slice::from_ref(&t_new))
         .await
         .unwrap();
     assert_eq!(
@@ -587,7 +590,7 @@ async fn surrealkv_persists_all_entities_across_reopen() {
     {
         let repo = SurrealRepository::connect(&cfg).await.unwrap();
         repo.create_app(&app).await.unwrap();
-        repo.replace_app_tools(&app.id, &[tool.clone()])
+        repo.replace_app_tools(&app.id, std::slice::from_ref(&tool))
             .await
             .unwrap();
         repo.create_session(&session).await.unwrap();
@@ -599,11 +602,11 @@ async fn surrealkv_persists_all_entities_across_reopen() {
 
     let reopened = SurrealRepository::connect(&cfg).await.unwrap();
     assert_eq!(reopened.get_app(&app.id).await.unwrap(), Some(app.clone()));
-    assert_eq!(reopened.get_app(&app.slug).await.unwrap(), Some(app.clone()));
     assert_eq!(
-        reopened.list_app_tools(&app.id).await.unwrap(),
-        vec![tool]
+        reopened.get_app(&app.slug).await.unwrap(),
+        Some(app.clone())
     );
+    assert_eq!(reopened.list_app_tools(&app.id).await.unwrap(), vec![tool]);
     assert_eq!(
         reopened.get_session(&session.id).await.unwrap(),
         Some(session)

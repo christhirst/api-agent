@@ -266,8 +266,9 @@ fn extract_arguments(value: Value) -> AppResult<String> {
                 Ok(s)
             }
         }
-        other => serde_json::to_string(&other)
-            .map_err(|err| AppError::Llm(format!("failed to serialize tool call arguments: {err}"))),
+        other => serde_json::to_string(&other).map_err(|err| {
+            AppError::Llm(format!("failed to serialize tool call arguments: {err}"))
+        }),
     }
 }
 

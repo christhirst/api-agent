@@ -51,7 +51,9 @@ impl SurrealRepository {
     ) -> AppResult<Self> {
         ensure_surrealkv_parent_dir(url)?;
 
-        let client = any::connect(url).await.map_err(|e| map_db_err("connect", e))?;
+        let client = any::connect(url)
+            .await
+            .map_err(|e| map_db_err("connect", e))?;
 
         match (user.filter(|s| !s.is_empty()), pass) {
             (Some(username), Some(password)) => {
@@ -510,7 +512,8 @@ impl Repository for SurrealRepository {
             expected.push(normalized);
         }
 
-        let mut sql = String::from("BEGIN TRANSACTION; DELETE discovered_tool WHERE app_id = $app_id;");
+        let mut sql =
+            String::from("BEGIN TRANSACTION; DELETE discovered_tool WHERE app_id = $app_id;");
         for idx in 0..rows.len() {
             sql.push_str(&format!(" CREATE $rid_{idx} CONTENT $row_{idx};"));
         }
@@ -535,7 +538,9 @@ impl Repository for SurrealRepository {
     async fn list_app_tools(&self, app_id: &str) -> AppResult<Vec<DiscoveredTool>> {
         let mut response = self
             .db
-            .query("SELECT * FROM discovered_tool WHERE app_id = $app_id ORDER BY qualified_name ASC")
+            .query(
+                "SELECT * FROM discovered_tool WHERE app_id = $app_id ORDER BY qualified_name ASC",
+            )
             .bind(("app_id", app_id.to_string()))
             .await
             .map_err(|e| map_db_err("list_app_tools", e))?

@@ -121,7 +121,9 @@ impl ApiAgentMcpServer {
 
 #[tool_router]
 impl ApiAgentMcpServer {
-    #[tool(description = "Run the api-agent loop for a prompt with optional session, app scoping, step limit, and model override.")]
+    #[tool(
+        description = "Run the api-agent loop for a prompt with optional session, app scoping, step limit, and model override."
+    )]
     async fn run_agent(
         &self,
         Parameters(params): Parameters<RunAgentParams>,
@@ -223,7 +225,12 @@ impl ApiAgentMcpServer {
         &self,
         Parameters(params): Parameters<ListToolsParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let result = match params.app_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let result = match params
+            .app_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(app_id) => self.services.agent.list_app_tools(app_id).await,
             None => self.services.agent.list_tools(None).await,
         };
@@ -233,7 +240,9 @@ impl ApiAgentMcpServer {
         }
     }
 
-    #[tool(description = "List recorded agent runs, optionally filtered by session ID and limited.")]
+    #[tool(
+        description = "List recorded agent runs, optionally filtered by session ID and limited."
+    )]
     async fn list_runs(
         &self,
         Parameters(params): Parameters<ListRunsParams>,
@@ -243,7 +252,12 @@ impl ApiAgentMcpServer {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        match self.services.agent.list_runs(session_id, params.limit).await {
+        match self
+            .services
+            .agent
+            .list_runs(session_id, params.limit)
+            .await
+        {
             Ok(runs) => json_ok(&runs),
             Err(err) => tool_err(err),
         }

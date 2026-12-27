@@ -25,8 +25,7 @@ use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
 use tonic::{Code, Request, Status};
 use tonic_reflection::pb::v1::server_reflection_client::ServerReflectionClient as ReflectionV1Client;
 use tonic_reflection::pb::v1::{
-    ServerReflectionRequest as V1Req,
-    server_reflection_request::MessageRequest as V1MsgReq,
+    ServerReflectionRequest as V1Req, server_reflection_request::MessageRequest as V1MsgReq,
     server_reflection_response::MessageResponse as V1MsgResp,
 };
 use tonic_reflection::pb::v1alpha::server_reflection_client::ServerReflectionClient as ReflectionV1AlphaClient;
@@ -165,9 +164,9 @@ impl GrpcConnector {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let bytes = BASE64.decode(b64).map_err(|e| {
-                AppError::BadRequest(format!("invalid descriptor_set_base64: {e}"))
-            })?;
+            let bytes = BASE64
+                .decode(b64)
+                .map_err(|e| AppError::BadRequest(format!("invalid descriptor_set_base64: {e}")))?;
             DescriptorPool::decode(bytes.as_slice()).map_err(|e| {
                 AppError::BadRequest(format!("failed to decode FileDescriptorSet: {e}"))
             })?
@@ -656,8 +655,12 @@ async fn fetch_reflection_v1alpha(
     let first = stream
         .message()
         .await
-        .map_err(|status| AppError::Connector(format!("reflection v1alpha stream error: {status}")))?
-        .ok_or_else(|| AppError::Connector("reflection v1alpha returned empty stream".to_string()))?;
+        .map_err(|status| {
+            AppError::Connector(format!("reflection v1alpha stream error: {status}"))
+        })?
+        .ok_or_else(|| {
+            AppError::Connector("reflection v1alpha returned empty stream".to_string())
+        })?;
 
     let services = match first.message_response {
         Some(V1AlphaMsgResp::ListServicesResponse(list)) => list
@@ -690,7 +693,9 @@ async fn fetch_reflection_v1alpha(
         })
         .await
         .map_err(|e| {
-            AppError::Connector(format!("reflection v1alpha send symbol '{svc}' failed: {e}"))
+            AppError::Connector(format!(
+                "reflection v1alpha send symbol '{svc}' failed: {e}"
+            ))
         })?;
 
         let resp = stream
@@ -792,11 +797,15 @@ fn ingest_file_descriptors(
     Ok(())
 }
 
-fn build_pool_from_protos(files: BTreeMap<String, FileDescriptorProto>) -> AppResult<DescriptorPool> {
+fn build_pool_from_protos(
+    files: BTreeMap<String, FileDescriptorProto>,
+) -> AppResult<DescriptorPool> {
     let mut pool = DescriptorPool::new();
     pool.add_file_descriptor_protos(files.into_values())
         .map_err(|e| {
-            AppError::Connector(format!("failed to build DescriptorPool from reflection: {e}"))
+            AppError::Connector(format!(
+                "failed to build DescriptorPool from reflection: {e}"
+            ))
         })?;
     Ok(pool)
 }
@@ -883,17 +892,17 @@ fn field_to_json_schema(
     ancestors: &mut HashSet<String>,
     depth: usize,
 ) -> Value {
-    if field.is_map() {
-        if let Kind::Message(entry_desc) = field.kind() {
-            let value_schema = entry_desc
-                .get_field_by_name("value")
-                .map(|vf| kind_to_json_schema(vf.kind(), ancestors, depth + 1))
-                .unwrap_or_else(|| json!({}));
-            return json!({
-                "type": "object",
-                "additionalProperties": value_schema,
-            });
-        }
+    if field.is_map()
+        && let Kind::Message(entry_desc) = field.kind()
+    {
+        let value_schema = entry_desc
+            .get_field_by_name("value")
+            .map(|vf| kind_to_json_schema(vf.kind(), ancestors, depth + 1))
+            .unwrap_or_else(|| json!({}));
+        return json!({
+            "type": "object",
+            "additionalProperties": value_schema,
+        });
     }
 
     let inner = kind_to_json_schema(field.kind(), ancestors, depth);

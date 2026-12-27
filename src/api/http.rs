@@ -83,7 +83,9 @@ struct UpdateAppBody {
 
 fn parse_optional_protocol(raw: Option<&str>) -> AppResult<Option<Protocol>> {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(s) => Protocol::from_str(s).map(Some).map_err(AppError::BadRequest),
+        Some(s) => Protocol::from_str(s)
+            .map(Some)
+            .map_err(AppError::BadRequest),
         None => Ok(None),
     }
 }
@@ -93,14 +95,18 @@ fn parse_run_agent_input(headers: &HeaderMap, body: &Bytes) -> AppResult<RunAgen
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(';').next().unwrap_or("").trim().to_ascii_lowercase());
+        .map(|s| {
+            s.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        });
 
     let input = match content_type.as_deref() {
         Some("application/x-www-form-urlencoded") => parse_form_run_input(body)?,
-        Some("application/json") | None => {
-            serde_json::from_slice::<RunAgentInput>(body)
-                .map_err(|err| AppError::BadRequest(format!("invalid JSON body: {err}")))?
-        }
+        Some("application/json") | None => serde_json::from_slice::<RunAgentInput>(body)
+            .map_err(|err| AppError::BadRequest(format!("invalid JSON body: {err}")))?,
         Some(other) => {
             return Err(AppError::BadRequest(format!(
                 "unsupported Content-Type '{other}' (expected application/json or application/x-www-form-urlencoded)"
@@ -280,13 +286,13 @@ async fn update_app(
     let config = match body.config {
         None => None,
         Some(raw) => Some(match explicit_protocol {
-            Some(protocol) => AppProtocolConfig::from_protocol_and_value(protocol, raw).map_err(
-                |err| {
+            Some(protocol) => {
+                AppProtocolConfig::from_protocol_and_value(protocol, raw).map_err(|err| {
                     AppError::BadRequest(format!(
                         "config does not match protocol '{protocol}': {err}"
                     ))
-                },
-            )?,
+                })?
+            }
             None => match serde_json::from_value::<AppProtocolConfig>(raw.clone()) {
                 Ok(tagged) => tagged,
                 Err(_) => {

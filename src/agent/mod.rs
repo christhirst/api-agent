@@ -125,8 +125,7 @@ impl AgentOrchestrator {
         let mut tool_map: HashMap<String, (DiscoveredTool, ManagedApp)> = HashMap::new();
         let mut llm_tools: Vec<LlmToolDef> = Vec::new();
         let mut used_qualified_names: HashSet<String> = HashSet::new();
-        let mut app_tool_counts: Vec<(ManagedApp, usize)> =
-            Vec::with_capacity(selected_apps.len());
+        let mut app_tool_counts: Vec<(ManagedApp, usize)> = Vec::with_capacity(selected_apps.len());
 
         for app in selected_apps {
             let tools = self.repo.list_app_tools(&app.id).await?;
@@ -374,10 +373,8 @@ impl AgentOrchestrator {
                 let start = Instant::now();
                 let (output, error, success, llm_content) = match (parsed_args, target) {
                     (Err(parse_err), _) => {
-                        let msg = format!(
-                            "invalid JSON arguments for tool '{}': {parse_err}",
-                            tc.name
-                        );
+                        let msg =
+                            format!("invalid JSON arguments for tool '{}': {parse_err}", tc.name);
                         let content = json!({ "error": msg }).to_string();
                         (None, Some(msg), false, content)
                     }
@@ -528,7 +525,9 @@ impl AgentService for AgentOrchestrator {
         validate_slug(&input.slug)?;
         let name = input.name.trim();
         if name.is_empty() {
-            return Err(AppError::BadRequest("app name must not be empty".to_string()));
+            return Err(AppError::BadRequest(
+                "app name must not be empty".to_string(),
+            ));
         }
 
         if self.repo.get_app(&input.slug).await?.is_some() {
@@ -577,18 +576,16 @@ impl AgentService for AgentOrchestrator {
         Ok(apps.into_iter().map(|a| a.redacted()).collect())
     }
 
-    async fn update_app(
-        &self,
-        id_or_slug: &str,
-        input: UpdateAppInput,
-    ) -> AppResult<ManagedApp> {
+    async fn update_app(&self, id_or_slug: &str, input: UpdateAppInput) -> AppResult<ManagedApp> {
         let mut app = self.fetch_app_unredacted(id_or_slug).await?;
         validate_slug(&app.slug)?;
 
         if let Some(name) = input.name {
             let trimmed = name.trim();
             if trimmed.is_empty() {
-                return Err(AppError::BadRequest("app name must not be empty".to_string()));
+                return Err(AppError::BadRequest(
+                    "app name must not be empty".to_string(),
+                ));
             }
             app.name = trimmed.to_string();
         }
@@ -752,12 +749,7 @@ fn ensure_object_schema(schema: Value) -> Value {
 
 fn build_tool_description(app: &ManagedApp, tool: &DiscoveredTool) -> String {
     if tool.description.trim().is_empty() {
-        format!(
-            "[{} / {}] {}",
-            app.slug,
-            tool.protocol.as_str(),
-            tool.name
-        )
+        format!("[{} / {}] {}", app.slug, tool.protocol.as_str(), tool.name)
     } else {
         format!(
             "[{} / {}] {}",

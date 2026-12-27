@@ -56,9 +56,8 @@ impl McpConnector {
     ) -> AppResult<StreamableHttpClientTransport<reqwest::Client>> {
         let mut custom_headers: HashMap<HeaderName, HeaderValue> = HashMap::new();
         for (k, v) in headers {
-            let name = HeaderName::from_bytes(k.as_bytes()).map_err(|e| {
-                AppError::BadRequest(format!("invalid MCP header name '{k}': {e}"))
-            })?;
+            let name = HeaderName::from_bytes(k.as_bytes())
+                .map_err(|e| AppError::BadRequest(format!("invalid MCP header name '{k}': {e}")))?;
             let value = HeaderValue::from_str(v).map_err(|e| {
                 AppError::BadRequest(format!("invalid MCP header value for '{k}': {e}"))
             })?;
@@ -119,22 +118,29 @@ impl McpConnector {
         cmd.args(args);
         cmd.envs(env);
         TokioChildProcess::new(cmd).map_err(|e| {
-            AppError::Connector(format!("failed to spawn MCP stdio process '{command}': {e}"))
+            AppError::Connector(format!(
+                "failed to spawn MCP stdio process '{command}': {e}"
+            ))
         })
     }
 
-    async fn list_with_transport<T, E, A>(transport: T, timeout: Duration) -> AppResult<Vec<McpTool>>
+    async fn list_with_transport<T, E, A>(
+        transport: T,
+        timeout: Duration,
+    ) -> AppResult<Vec<McpTool>>
     where
         T: rmcp::transport::IntoTransport<rmcp::RoleClient, E, A> + Send + 'static,
         E: std::error::Error + Send + Sync + 'static,
     {
         tokio::time::timeout(timeout, async {
-            let client = ().serve(transport).await.map_err(|e| {
-                AppError::Connector(format!("MCP client initialize failed: {e}"))
-            })?;
-            let result = client.list_all_tools().await.map_err(|e| {
-                AppError::Connector(format!("MCP tools/list failed: {e}"))
-            });
+            let client = ()
+                .serve(transport)
+                .await
+                .map_err(|e| AppError::Connector(format!("MCP client initialize failed: {e}")))?;
+            let result = client
+                .list_all_tools()
+                .await
+                .map_err(|e| AppError::Connector(format!("MCP tools/list failed: {e}")));
             let _ = client.cancel().await;
             result
         })
@@ -158,9 +164,10 @@ impl McpConnector {
     {
         let tool_name = params.name.to_string();
         tokio::time::timeout(timeout, async {
-            let client = ().serve(transport).await.map_err(|e| {
-                AppError::Connector(format!("MCP client initialize failed: {e}"))
-            })?;
+            let client = ()
+                .serve(transport)
+                .await
+                .map_err(|e| AppError::Connector(format!("MCP client initialize failed: {e}")))?;
             let result = client.call_tool(params).await.map_err(|e| {
                 AppError::Connector(format!("MCP tools/call '{tool_name}' failed: {e}"))
             });
@@ -202,10 +209,7 @@ impl Connector for McpConnector {
             .into_iter()
             .map(|t| {
                 let tool_name = t.name.to_string();
-                let description = t
-                    .description
-                    .map(|d| d.to_string())
-                    .unwrap_or_default();
+                let description = t.description.map(|d| d.to_string()).unwrap_or_default();
                 let input_schema = Value::Object(t.input_schema.as_ref().clone());
                 DiscoveredTool {
                     id: format!("{}:{tool_name}", app.id),

@@ -59,10 +59,7 @@ impl Repository for MockRepo {
     async fn create_app(&self, app: &ManagedApp) -> AppResult<ManagedApp> {
         let mut st = self.state.lock().unwrap();
         if st.apps.values().any(|a| a.slug == app.slug) {
-            return Err(AppError::Conflict(format!(
-                "duplicate slug '{}'",
-                app.slug
-            )));
+            return Err(AppError::Conflict(format!("duplicate slug '{}'", app.slug)));
         }
         st.apps.insert(app.id.clone(), app.clone());
         Ok(app.clone())
@@ -149,7 +146,7 @@ impl Repository for MockRepo {
     async fn list_sessions(&self, limit: Option<usize>) -> AppResult<Vec<AgentSession>> {
         let st = self.state.lock().unwrap();
         let mut items: Vec<AgentSession> = st.sessions.values().cloned().collect();
-        items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        items.sort_by_key(|b| std::cmp::Reverse(b.created_at));
         if let Some(n) = limit {
             items.truncate(n);
         }
@@ -211,7 +208,7 @@ impl Repository for MockRepo {
             .filter(|r| session_id.is_none_or(|sid| r.session_id == sid))
             .cloned()
             .collect();
-        items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        items.sort_by_key(|b| std::cmp::Reverse(b.created_at));
         if let Some(n) = limit {
             items.truncate(n);
         }
@@ -237,9 +234,9 @@ impl MockDispatcher {
     fn new(
         discover_fn: impl Fn(&ManagedApp) -> AppResult<Vec<DiscoveredTool>> + Send + Sync + 'static,
         invoke_fn: impl Fn(&ManagedApp, &DiscoveredTool, Value) -> AppResult<ToolExecutionResult>
-            + Send
-            + Sync
-            + 'static,
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
         Self {
             discover_fn: Arc::new(discover_fn),
@@ -265,10 +262,11 @@ impl ToolDispatcher for MockDispatcher {
         tool: &DiscoveredTool,
         arguments: Value,
     ) -> AppResult<ToolExecutionResult> {
-        self.invocations
-            .lock()
-            .unwrap()
-            .push((app.slug.clone(), tool.name.clone(), arguments.clone()));
+        self.invocations.lock().unwrap().push((
+            app.slug.clone(),
+            tool.name.clone(),
+            arguments.clone(),
+        ));
         (self.invoke_fn)(app, tool, arguments)
     }
 }
@@ -285,11 +283,14 @@ struct MockLlm {
 
 impl MockLlm {
     fn push_ok(&self, content: Option<&str>, tool_calls: Vec<ToolCallSpec>) {
-        self.responses.lock().unwrap().push_back(Ok(LlmChatResponse {
-            content: content.map(str::to_string),
-            tool_calls,
-            finish_reason: Some("stop".to_string()),
-        }));
+        self.responses
+            .lock()
+            .unwrap()
+            .push_back(Ok(LlmChatResponse {
+                content: content.map(str::to_string),
+                tool_calls,
+                finish_reason: Some("stop".to_string()),
+            }));
     }
 
     fn push_err(&self, err: AppError) {
@@ -319,7 +320,10 @@ impl LlmClient for MockLlm {
 
 fn make_http_app_input(slug: &str, secret_token: &str) -> CreateAppInput {
     let mut headers = BTreeMap::new();
-    headers.insert("Authorization".to_string(), format!("Bearer {secret_token}"));
+    headers.insert(
+        "Authorization".to_string(),
+        format!("Bearer {secret_token}"),
+    );
     headers.insert("X-Custom-Header".to_string(), "visible".to_string());
     CreateAppInput {
         slug: slug.to_string(),
@@ -490,7 +494,12 @@ async fn openai_client_sends_tools_auth_and_parses_tool_calls() {
     ));
 
     let base_url = start_mock_llm_server(state.clone()).await;
-    let client = OpenAiCompatClient::new(base_url, Some("sk-secret-123".to_string()), "gpt-x", Some(0.2));
+    let client = OpenAiCompatClient::new(
+        base_url,
+        Some("sk-secret-123".to_string()),
+        "gpt-x",
+        Some(0.2),
+    );
 
     let req = LlmChatRequest {
         model: String::new(), // falls back to default_model
@@ -515,7 +524,10 @@ async fn openai_client_sends_tools_auth_and_parses_tool_calls() {
     assert_eq!(resp.tool_calls.len(), 2);
     assert_eq!(resp.tool_calls[0].id, "call_abc");
     assert_eq!(resp.tool_calls[0].name, "users__create_user");
-    assert_eq!(resp.tool_calls[0].arguments, "{\"email\":\"alice@example.com\"}");
+    assert_eq!(
+        resp.tool_calls[0].arguments,
+        "{\"email\":\"alice@example.com\"}"
+    );
     assert!(!resp.tool_calls[1].id.is_empty());
     assert_eq!(resp.tool_calls[1].name, "billing__create_account");
     let parsed: Value = serde_json::from_str(&resp.tool_calls[1].arguments).unwrap();
@@ -528,7 +540,10 @@ async fn openai_client_sends_tools_auth_and_parses_tool_calls() {
     assert_eq!(bodies[0]["model"], "gpt-x");
     assert_eq!(bodies[0]["tool_choice"], "auto");
     assert_eq!(bodies[0]["tools"][0]["type"], "function");
-    assert_eq!(bodies[0]["tools"][0]["function"]["name"], "users__create_user");
+    assert_eq!(
+        bodies[0]["tools"][0]["function"]["name"],
+        "users__create_user"
+    );
     assert!((bodies[0]["temperature"].as_f64().unwrap() - 0.2).abs() < 1e-5);
 }
 
@@ -593,7 +608,9 @@ async fn openai_client_omits_auth_when_key_empty_and_maps_errors() {
 
     // HTTP 429 -> AppError::Llm
     let err = client.chat_completion(simple_req()).await.unwrap_err();
-    assert!(matches!(err, AppError::Llm(msg) if msg.contains("429") && msg.contains("rate limited")));
+    assert!(
+        matches!(err, AppError::Llm(msg) if msg.contains("429") && msg.contains("rate limited"))
+    );
 
     // Malformed JSON -> AppError::Llm
     let err = client.chat_completion(simple_req()).await.unwrap_err();
@@ -634,7 +651,11 @@ async fn orchestrator_multi_step_across_two_apps_and_session_reuse() {
     let dispatcher = Arc::new(MockDispatcher::new(
         |app| match app.slug.as_str() {
             "users-api" => Ok(vec![sample_tool(app, "create_user", "Create user")]),
-            "billing-svc" => Ok(vec![sample_tool(app, "create_account", "Create billing account")]),
+            "billing-svc" => Ok(vec![sample_tool(
+                app,
+                "create_account",
+                "Create billing account",
+            )]),
             _ => Ok(Vec::new()),
         },
         |app, tool, args| match (app.slug.as_str(), tool.name.as_str()) {
@@ -669,7 +690,10 @@ async fn orchestrator_multi_step_across_two_apps_and_session_reuse() {
             arguments: json!({"user_id": "u-42"}).to_string(),
         }],
     );
-    llm.push_ok(Some("Created Alice (u-42) and billing account acct-99."), Vec::new());
+    llm.push_ok(
+        Some("Created Alice (u-42) and billing account acct-99."),
+        Vec::new(),
+    );
     // Turn 2: reuse session
     llm.push_ok(Some("Her billing account ID is acct-99."), Vec::new());
 
@@ -742,10 +766,17 @@ async fn orchestrator_multi_step_across_two_apps_and_session_reuse() {
 
     let reqs = llm.requests();
     let turn2_msgs = &reqs.last().unwrap().messages;
-    assert!(turn2_msgs.iter().any(|m| m.content.as_deref() == Some("Onboard Alice")));
-    assert!(turn2_msgs
-        .iter()
-        .any(|m| m.content.as_deref() == Some("Created Alice (u-42) and billing account acct-99.")));
+    assert!(
+        turn2_msgs
+            .iter()
+            .any(|m| m.content.as_deref() == Some("Onboard Alice"))
+    );
+    assert!(
+        turn2_msgs
+            .iter()
+            .any(|m| m.content.as_deref()
+                == Some("Created Alice (u-42) and billing account acct-99."))
+    );
 
     let session = orchestrator.get_session(&run1.session_id).await.unwrap();
     assert!(session.messages.len() >= 6);
@@ -828,7 +859,13 @@ async fn orchestrator_recovers_from_tool_errors_and_invalid_json_and_truncates()
     assert_eq!(run.status, RunStatus::Completed);
     assert_eq!(run.tool_calls.len(), 4);
     assert!(!run.tool_calls[0].success); // invalid JSON
-    assert!(run.tool_calls[0].error.as_deref().unwrap().contains("invalid JSON"));
+    assert!(
+        run.tool_calls[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("invalid JSON")
+    );
     assert!(!run.tool_calls[1].success); // connector error
     assert!(run.tool_calls[1].error.as_deref().unwrap().contains("503"));
     assert!(run.tool_calls[2].success); // huge payload succeeded
@@ -871,12 +908,8 @@ async fn orchestrator_max_steps_exhaustion_marks_run_failed() {
         );
     }
 
-    let orchestrator = AgentOrchestrator::new(
-        Arc::new(repo),
-        dispatcher,
-        Arc::new(llm),
-        test_config(),
-    );
+    let orchestrator =
+        AgentOrchestrator::new(Arc::new(repo), dispatcher, Arc::new(llm), test_config());
     orchestrator
         .register_app(make_http_app_input("svc", "tok"))
         .await
@@ -894,7 +927,12 @@ async fn orchestrator_max_steps_exhaustion_marks_run_failed() {
         .unwrap();
 
     assert_eq!(run.status, RunStatus::Failed);
-    assert!(run.error.as_deref().unwrap().contains("maximum step limit (2)"));
+    assert!(
+        run.error
+            .as_deref()
+            .unwrap()
+            .contains("maximum step limit (2)")
+    );
     assert_eq!(run.tool_calls.len(), 2);
 
     let persisted = orchestrator.get_run(&run.id).await.unwrap();
@@ -904,7 +942,10 @@ async fn orchestrator_max_steps_exhaustion_marks_run_failed() {
 #[tokio::test]
 async fn orchestrator_llm_error_marks_run_failed_and_emits_event() {
     let repo = MockRepo::default();
-    let dispatcher = Arc::new(MockDispatcher::new(|_| Ok(Vec::new()), |_, _, _| unreachable!()));
+    let dispatcher = Arc::new(MockDispatcher::new(
+        |_| Ok(Vec::new()),
+        |_, _, _| unreachable!(),
+    ));
     let llm = MockLlm::default();
     llm.push_err(AppError::Llm("upstream timeout".to_string()));
 
@@ -1012,7 +1053,9 @@ async fn orchestrator_redacts_secrets_validates_slug_and_handles_collisions() {
                 Some(REDACTED_VALUE)
             );
             assert_eq!(
-                cfg.default_headers.get("X-Custom-Header").map(String::as_str),
+                cfg.default_headers
+                    .get("X-Custom-Header")
+                    .map(String::as_str),
                 Some("visible")
             );
         }
@@ -1066,10 +1109,11 @@ async fn orchestrator_redacts_secrets_validates_slug_and_handles_collisions() {
     assert!(tools[2].qualified_name.len() <= 64);
     assert_ne!(tools[1].qualified_name, tools[2].qualified_name);
     for t in &tools {
-        assert!(t
-            .qualified_name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'));
+        assert!(
+            t.qualified_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        );
     }
 }
 
@@ -1097,12 +1141,8 @@ async fn orchestrator_stream_agent_emits_live_event_sequence() {
     );
     llm.push_ok(Some("Done echoing."), Vec::new());
 
-    let orchestrator = AgentOrchestrator::new(
-        Arc::new(repo),
-        dispatcher,
-        Arc::new(llm),
-        test_config(),
-    );
+    let orchestrator =
+        AgentOrchestrator::new(Arc::new(repo), dispatcher, Arc::new(llm), test_config());
     orchestrator
         .register_app(make_http_app_input("echo-app", "tok"))
         .await
