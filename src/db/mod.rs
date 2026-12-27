@@ -1,1 +1,4 @@
-//! SurrealDB 4.x repository implementation (stubbed for scaffold).
+pub mod repo;
+pub mod schema;
+
+pub use repo::SurrealRepository;
