@@ -1,0 +1,24 @@
+# Copy this file to config/local.toml for local secret/override settings.
+# config/local.toml is gitignored and should never be committed.
+
+[server]
+# http_addr = "127.0.0.1:8080"
+# grpc_addr = "127.0.0.1:50051"
+# cors_origins = "http://localhost:3000"
+# mcp_stdio = false
+
+[surreal]
+# url = "ws://127.0.0.1:8000"
+# storage = "remote"
+# data_dir = "./data/api-agent.db"
+# namespace = "api_agent"
+# database = "api_agent"
+# username = "root"
+# password = "change-me"
+
+[llm]
+# base_url = "https://api.openai.com/v1"
+# api_key = "sk-your-api-key"
+# model = "gpt-4o-mini"
+# max_steps = 10
+# temperature = 0.2

@@ -1,0 +1,46 @@
+[package]
+name = "api-agent"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+surrealdb = { version = "4.1.5", features = ["protocol-ws", "protocol-http", "kv-surrealkv", "kv-mem", "rustls"] }
+surrealdb-types = "4.1.5"
+tonic = { version = "0.14.11", features = ["transport", "router", "codegen", "tls-ring", "tls-webpki-roots"] }
+tonic-prost = "0.14.11"
+tonic-web = "0.14.11"
+tonic-reflection = "0.14.11"
+prost = "0.14.6"
+prost-types = "0.14"
+prost-reflect = { version = "0.16.5", features = ["serde"] }
+axum = { version = "0.8.9", features = ["json", "macros"] }
+tower = "0.5"
+tower-http = { version = "0.7.1", features = ["cors", "trace"] }
+rmcp = { version = "3.17.0", features = ["server", "client", "macros", "transport-streamable-http-server", "transport-streamable-http-client-reqwest", "transport-child-process", "transport-io", "reqwest"] }
+schemars = "1.0"
+reqwest = { version = "0.13.5", features = ["json", "rustls", "stream"] }
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+futures = "0.3"
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_urlencoded = "0.7"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+base64 = "0.22"
+thiserror = "2"
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+config = "0.15.27"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[build-dependencies]
+tonic-prost-build = "0.14.11"
+protoc-bin-vendored = "3.3.0"
+
+[dev-dependencies]
+tempfile = "3"
+http = "1"
+http-body-util = "0.1"

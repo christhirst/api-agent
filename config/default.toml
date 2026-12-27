@@ -1,0 +1,21 @@
+[server]
+http_addr = "0.0.0.0:8080"
+grpc_addr = "0.0.0.0:50051"
+cors_origins = "*"
+mcp_stdio = false
+
+[surreal]
+url = "ws://127.0.0.1:8000"
+storage = "remote"
+data_dir = "./data/api-agent.db"
+namespace = "api_agent"
+database = "api_agent"
+# username = "root"
+# password = "change-me"
+
+[llm]
+base_url = "https://api.openai.com/v1"
+model = "gpt-4o-mini"
+max_steps = 10
+# api_key = "sk-..."
+# temperature = 0.2
