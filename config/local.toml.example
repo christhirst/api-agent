@@ -20,5 +20,6 @@
 # base_url = "https://api.openai.com/v1"
 # api_key = "sk-your-api-key"
 # model = "gpt-4o-mini"
-# max_steps = 10
+# max_steps = 20
+# timeout_secs = 180
 # temperature = 0.2

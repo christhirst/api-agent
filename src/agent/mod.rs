@@ -4,7 +4,7 @@ pub mod llm;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -16,7 +16,8 @@ use uuid::Uuid;
 use crate::config::AppConfig;
 use crate::domain::{
     AgentEvent, AgentRun, AgentSession, ChatMessage, ChatRole, CreateAppInput, DiscoveredTool,
-    ManagedApp, Protocol, RunAgentInput, RunStatus, ToolCallRecord, UpdateAppInput,
+    ManagedApp, Protocol, RunAgentInput, RunStatus, ToolCallRecord, ToolExecutionResult,
+    UpdateAppInput,
 };
 use crate::error::{AppError, AppResult};
 use crate::traits::{
@@ -27,9 +28,10 @@ use crate::traits::{
 pub use llm::OpenAiCompatClient;
 
 const MAX_QUALIFIED_TOOL_NAME_LEN: usize = 64;
-const MAX_TOOL_OUTPUT_BYTES: usize = 32 * 1024;
+const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;
 const MAX_SESSION_TITLE_CHARS: usize = 64;
 const EVENT_CHANNEL_CAPACITY: usize = 64;
+const DEFAULT_TOOL_PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Core agent orchestrator decoupled from concrete DB, connector, and LLM implementations.
 #[derive(Clone)]
@@ -38,6 +40,7 @@ pub struct AgentOrchestrator {
     dispatcher: Arc<dyn ToolDispatcher>,
     llm: Arc<dyn LlmClient>,
     config: Arc<AppConfig>,
+    tool_progress_interval: Duration,
 }
 
 impl AgentOrchestrator {
@@ -52,7 +55,15 @@ impl AgentOrchestrator {
             dispatcher,
             llm,
             config,
+            tool_progress_interval: DEFAULT_TOOL_PROGRESS_INTERVAL,
         }
+    }
+
+    /// Overrides the interval between `AgentEvent::ToolCallProgress` heartbeats emitted
+    /// while a tool invocation is in flight.
+    pub fn with_tool_progress_interval(mut self, interval: Duration) -> Self {
+        self.tool_progress_interval = interval;
+        self
     }
 
     async fn fetch_app_unredacted(&self, id_or_slug: &str) -> AppResult<ManagedApp> {
@@ -151,7 +162,7 @@ impl AgentOrchestrator {
             app_tool_counts.push((app, count));
         }
 
-        let system_prompt = build_system_prompt(&app_tool_counts);
+        let system_prompt = build_system_prompt(&app_tool_counts, input.system_prompt.as_deref());
         let mut messages = Vec::with_capacity(session.messages.len() + 2);
         messages.push(ChatMessage {
             role: ChatRole::System,
@@ -231,17 +242,6 @@ impl AgentOrchestrator {
         .await;
 
         for step in 1..=prepared.max_steps {
-            if tx.as_ref().is_some_and(mpsc::Sender::is_closed) {
-                let err_msg = "event stream consumer disconnected".to_string();
-                prepared.run.status = RunStatus::Failed;
-                prepared.run.error = Some(err_msg.clone());
-                prepared.run.completed_at = Some(Utc::now());
-                if let Err(db_err) = self.repo.update_run(&prepared.run).await {
-                    tracing::warn!(run_id = %run_id, error = %db_err, "failed to persist cancelled run");
-                }
-                return Err(AppError::Internal(err_msg));
-            }
-
             emit_event(
                 &tx,
                 AgentEvent::Thinking {
@@ -384,7 +384,19 @@ impl AgentOrchestrator {
                         (None, Some(msg), false, content)
                     }
                     (Ok(args), Some((tool, app))) => {
-                        match self.dispatcher.invoke(app, tool, args).await {
+                        match self
+                            .invoke_with_progress(
+                                app,
+                                tool,
+                                args,
+                                &tx,
+                                &run_id,
+                                &session_id,
+                                &tc.id,
+                                start,
+                            )
+                            .await
+                        {
                             Ok(res) if !res.is_error => {
                                 let raw_text = format_value(&res.output);
                                 let content = truncate_utf8(&raw_text, MAX_TOOL_OUTPUT_BYTES);
@@ -486,6 +498,70 @@ impl AgentOrchestrator {
         .await;
 
         Ok(prepared.run)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn invoke_with_progress(
+        &self,
+        app: &ManagedApp,
+        tool: &DiscoveredTool,
+        args: Value,
+        tx: &Option<mpsc::Sender<AppResult<AgentEvent>>>,
+        run_id: &str,
+        session_id: &str,
+        call_id: &str,
+        start: Instant,
+    ) -> AppResult<ToolExecutionResult> {
+        // Skip heartbeat overhead when there is no active stream listener.
+        if tx.as_ref().is_none_or(mpsc::Sender::is_closed) {
+            return self.dispatcher.invoke(app, tool, args).await;
+        }
+
+        let invoke_fut = self.dispatcher.invoke(app, tool, args);
+        tokio::pin!(invoke_fut);
+
+        let interval_dur = self.tool_progress_interval.max(Duration::from_millis(1));
+        let mut ticker = tokio::time::interval(interval_dur);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Consume the immediate first tick so progress events start after one interval.
+        ticker.tick().await;
+
+        loop {
+            tokio::select! {
+                res = &mut invoke_fut => return res,
+                _ = ticker.tick() => {
+                    let Some(sender) = tx else {
+                        return invoke_fut.await;
+                    };
+                    if sender.is_closed() {
+                        return invoke_fut.await;
+                    }
+                    let elapsed = start.elapsed();
+                    let elapsed_ms = elapsed.as_millis() as u64;
+                    let secs = elapsed.as_secs();
+                    let event = AgentEvent::ToolCallProgress {
+                        run_id: run_id.to_string(),
+                        session_id: session_id.to_string(),
+                        call_id: call_id.to_string(),
+                        app_id: app.id.clone(),
+                        app_slug: app.slug.clone(),
+                        tool_name: tool.name.clone(),
+                        elapsed_ms,
+                        message: format!(
+                            "Running {}/{} ({secs}s elapsed)...",
+                            app.slug, tool.name
+                        ),
+                        timestamp: Utc::now(),
+                    };
+                    match sender.try_send(Ok(event)) {
+                        Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}
+                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                            return invoke_fut.await;
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -658,7 +734,9 @@ impl AgentService for AgentOrchestrator {
 }
 
 async fn emit_event(tx: &Option<mpsc::Sender<AppResult<AgentEvent>>>, event: AgentEvent) {
-    if let Some(sender) = tx {
+    if let Some(sender) = tx
+        && !sender.is_closed()
+    {
         let _ = sender.send(Ok(event)).await;
     }
 }
@@ -760,7 +838,7 @@ fn build_tool_description(app: &ManagedApp, tool: &DiscoveredTool) -> String {
     }
 }
 
-fn build_system_prompt(apps: &[(ManagedApp, usize)]) -> String {
+fn build_system_prompt(apps: &[(ManagedApp, usize)], extra_system_prompt: Option<&str>) -> String {
     let mut prompt = String::from(
         "You are an autonomous API management agent. You accomplish user requests by calling tools exposed by registered managed applications across HTTP, gRPC, and MCP protocols.\n\
          Use the provided tools accurately, inspect any errors returned by tools, and recover when possible. Only report actions as completed after confirming tool outputs.",
@@ -782,6 +860,11 @@ fn build_system_prompt(apps: &[(ManagedApp, usize)]) -> String {
                 prompt.push_str(&format!(": {}", app.description.trim()));
             }
         }
+    }
+
+    if let Some(extra) = extra_system_prompt.map(str::trim).filter(|s| !s.is_empty()) {
+        prompt.push_str("\n\n");
+        prompt.push_str(extra);
     }
 
     prompt

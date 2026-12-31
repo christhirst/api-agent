@@ -156,6 +156,7 @@ fn sample_grpc_tool(id: &str, app: &ManagedApp, name: &str) -> DiscoveredTool {
             method: name.to_string(),
             input_type: "pkg.Req".to_string(),
             output_type: "pkg.Resp".to_string(),
+            is_server_streaming: false,
         },
         updated_at: ts(101),
     }
@@ -613,4 +614,26 @@ async fn surrealkv_persists_all_entities_across_reopen() {
     );
     assert_eq!(reopened.get_run(&run.id).await.unwrap(), Some(run));
     reopened.shutdown().await.unwrap();
+}
+
+#[test]
+fn grpc_tool_metadata_deserializes_legacy_rows_without_is_server_streaming() {
+    let legacy_json = r#"{
+        "kind": "grpc",
+        "service": "pkg.Service",
+        "method": "GetItem",
+        "input_type": "pkg.GetItemRequest",
+        "output_type": "pkg.GetItemResponse"
+    }"#;
+    let parsed: ToolMetadata = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(
+        parsed,
+        ToolMetadata::Grpc {
+            service: "pkg.Service".to_string(),
+            method: "GetItem".to_string(),
+            input_type: "pkg.GetItemRequest".to_string(),
+            output_type: "pkg.GetItemResponse".to_string(),
+            is_server_streaming: false,
+        }
+    );
 }

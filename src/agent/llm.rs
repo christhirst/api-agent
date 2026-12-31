@@ -14,7 +14,7 @@ use crate::domain::{ChatMessage, ToolCallSpec};
 use crate::error::{AppError, AppResult};
 use crate::traits::{LlmChatRequest, LlmChatResponse, LlmClient, LlmToolDef};
 
-const DEFAULT_TIMEOUT_SECS: u64 = 120;
+const DEFAULT_TIMEOUT_SECS: u64 = 180;
 const ERROR_BODY_SNIPPET_LIMIT: usize = 1024;
 
 /// HTTP client for any OpenAI-compatible `/chat/completions` endpoint
@@ -26,6 +26,7 @@ pub struct OpenAiCompatClient {
     api_key: Option<String>,
     default_model: String,
     default_temperature: Option<f32>,
+    timeout_secs: u64,
 }
 
 impl fmt::Debug for OpenAiCompatClient {
@@ -35,6 +36,7 @@ impl fmt::Debug for OpenAiCompatClient {
             .field("api_key", &self.api_key.as_ref().map(|_| "***REDACTED***"))
             .field("default_model", &self.default_model)
             .field("default_temperature", &self.default_temperature)
+            .field("timeout_secs", &self.timeout_secs)
             .finish()
     }
 }
@@ -58,6 +60,7 @@ impl OpenAiCompatClient {
             api_key: normalize_api_key(api_key),
             default_model: default_model.into().trim().to_string(),
             default_temperature,
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
         }
     }
 
@@ -73,8 +76,9 @@ impl OpenAiCompatClient {
             return Err(AppError::Llm("llm.model must not be empty".to_string()));
         }
 
+        let timeout_secs = config.llm.timeout_secs.max(1);
         let http = Client::builder()
-            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+            .timeout(Duration::from_secs(timeout_secs))
             .build()
             .map_err(|err| AppError::Llm(format!("failed to build HTTP client: {err}")))?;
 
@@ -84,7 +88,13 @@ impl OpenAiCompatClient {
             api_key: normalize_api_key(config.llm.api_key.clone()),
             default_model,
             default_temperature: config.llm.temperature,
+            timeout_secs,
         })
+    }
+
+    /// Returns the configured HTTP request timeout in seconds.
+    pub fn timeout_secs(&self) -> u64 {
+        self.timeout_secs
     }
 
     fn endpoint_url(&self) -> String {

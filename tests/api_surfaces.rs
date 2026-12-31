@@ -280,6 +280,17 @@ impl AgentService for MockService {
                 message: Some("Planning response".to_string()),
                 timestamp: now,
             }),
+            Ok(AgentEvent::ToolCallProgress {
+                run_id: run.id.clone(),
+                session_id: run.session_id.clone(),
+                call_id: "call-prog-1".to_string(),
+                app_id: "app-1".to_string(),
+                app_slug: "ai-agent".to_string(),
+                tool_name: "Research".to_string(),
+                elapsed_ms: 10_000,
+                message: "Running ai-agent/Research (10s elapsed)...".to_string(),
+                timestamp: now,
+            }),
             Ok(AgentEvent::Completed {
                 run_id: run.id.clone(),
                 session_id: run.session_id.clone(),
@@ -478,6 +489,13 @@ async fn http_rest_form_sse_openapi_and_cors() {
     assert!(spec["paths"]["/api/v1/tools"].is_object());
     assert!(spec["paths"]["/api/v1/sessions"].is_object());
     assert!(spec["paths"]["/api/v1/runs"].is_object());
+    assert!(
+        spec["components"]["schemas"]["RunAgentRequest"]["properties"]["system_prompt"].is_object()
+    );
+    assert!(
+        spec["components"]["schemas"]["RunAgentFormRequest"]["properties"]["system_prompt"]
+            .is_object()
+    );
 
     // 3. CORS preflight OPTIONS
     let res = router
@@ -513,7 +531,8 @@ async fn http_rest_form_sse_openapi_and_cors() {
                         "prompt": "hello json",
                         "app_ids": ["alpha"],
                         "max_steps": 4,
-                        "model": "test-model"
+                        "model": "test-model",
+                        "system_prompt": "Be concise and cite tables."
                     })
                     .to_string(),
                 ))
@@ -527,6 +546,14 @@ async fn http_rest_form_sse_openapi_and_cors() {
     let session_id = run_json["session_id"].as_str().unwrap().to_string();
     assert_eq!(run_json["final_response"], "Echo: hello json");
     assert_eq!(run_json["app_ids"], json!(["alpha"]));
+    {
+        let st = mock.state.lock().await;
+        let last = st.last_run_input.as_ref().unwrap();
+        assert_eq!(
+            last.system_prompt.as_deref(),
+            Some("Be concise and cite tables.")
+        );
+    }
 
     // 5. POST /api/v1/agent/run with application/x-www-form-urlencoded
     let res = router
@@ -536,7 +563,7 @@ async fn http_rest_form_sse_openapi_and_cors() {
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from(
                     format!(
-                        "prompt=hello+form&session_id={session_id}&app_ids=app1%2C+app2&max_steps=3&model=form-model"
+                        "prompt=hello+form&session_id={session_id}&app_ids=app1%2C+app2&max_steps=3&model=form-model&system_prompt=Use+solidflow+ns"
                     ),
                 ))
                 .unwrap(),
@@ -553,6 +580,7 @@ async fn http_rest_form_sse_openapi_and_cors() {
         let last = st.last_run_input.as_ref().unwrap();
         assert_eq!(last.max_steps, Some(3));
         assert_eq!(last.model.as_deref(), Some("form-model"));
+        assert_eq!(last.system_prompt.as_deref(), Some("Use solidflow ns"));
     }
 
     // 6. POST /api/v1/agent/stream SSE (form-urlencoded & JSON)
@@ -578,6 +606,8 @@ async fn http_rest_form_sse_openapi_and_cors() {
         String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     assert!(sse_text.contains("event: run_started"));
     assert!(sse_text.contains("event: thinking"));
+    assert!(sse_text.contains("event: tool_call_progress"));
+    assert!(sse_text.contains("Running ai-agent/Research (10s elapsed)..."));
     assert!(sse_text.contains("event: completed"));
     assert!(sse_text.contains("Echo: stream me"));
 
@@ -780,7 +810,7 @@ fn grpc_web_frame(payload: &[u8]) -> Vec<u8> {
 
 #[tokio::test]
 async fn grpc_unary_stream_reflection_and_grpc_web() {
-    let (_mock, services) = make_services();
+    let (mock, services) = make_services();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let incoming = TcpListenerStream::new(listener);
@@ -875,11 +905,21 @@ async fn grpc_unary_stream_reflection_and_grpc_web() {
             app_ids: vec!["billing".to_string()],
             max_steps: Some(5),
             model: Some("grpc-model".to_string()),
+            system_prompt: Some("gRPC orchestration rules".to_string()),
         })
         .await
         .unwrap()
         .into_inner();
     assert_eq!(run.final_response.as_deref(), Some("Echo: hello grpc"));
+    {
+        let st = mock.state.lock().await;
+        assert_eq!(
+            st.last_run_input
+                .as_ref()
+                .and_then(|i| i.system_prompt.as_deref()),
+            Some("gRPC orchestration rules")
+        );
+    }
 
     let fetched_run = client
         .get_run(GetRunRequest { id: run.id.clone() })
@@ -922,17 +962,28 @@ async fn grpc_unary_stream_reflection_and_grpc_web() {
             app_ids: vec![],
             max_steps: None,
             model: None,
+            system_prompt: Some("stream rules".to_string()),
         })
         .await
         .unwrap()
         .into_inner();
     let mut event_types = Vec::new();
+    let mut saw_progress_elapsed = None;
     while let Some(ev) = stream.next().await {
         let ev = ev.unwrap();
         assert!(ev.payload_json.is_some());
+        if ev.event_type == "tool_call_progress" {
+            saw_progress_elapsed = ev.elapsed_ms;
+            assert_eq!(ev.app_slug.as_deref(), Some("ai-agent"));
+            assert_eq!(ev.tool_name.as_deref(), Some("Research"));
+        }
         event_types.push(ev.event_type);
     }
-    assert_eq!(event_types, vec!["run_started", "thinking", "completed"]);
+    assert_eq!(
+        event_types,
+        vec!["run_started", "thinking", "tool_call_progress", "completed"]
+    );
+    assert_eq!(saw_progress_elapsed, Some(10_000));
 
     // Server Reflection v1 check
     let refl_channel = tonic::transport::Channel::from_shared(endpoint.clone())
@@ -1028,7 +1079,7 @@ async fn grpc_unary_stream_reflection_and_grpc_web() {
 
 #[tokio::test]
 async fn mcp_streamable_http_tools() {
-    let (_mock, services) = make_services();
+    let (mock, services) = make_services();
 
     // Seed one app with a secret token to confirm MCP redacts it.
     services
@@ -1103,7 +1154,8 @@ async fn mcp_streamable_http_tools() {
     let args = json!({
         "prompt": "hello mcp",
         "app_ids": ["crm"],
-        "max_steps": 2
+        "max_steps": 2,
+        "system_prompt": "MCP extra instructions"
     })
     .as_object()
     .unwrap()
@@ -1117,6 +1169,15 @@ async fn mcp_streamable_http_tools() {
     let run_val: Value = serde_json::from_str(&run_text).unwrap();
     assert_eq!(run_val["final_response"], "Echo: hello mcp");
     assert_eq!(run_val["app_ids"], json!(["crm"]));
+    {
+        let st = mock.state.lock().await;
+        assert_eq!(
+            st.last_run_input
+                .as_ref()
+                .and_then(|i| i.system_prompt.as_deref()),
+            Some("MCP extra instructions")
+        );
+    }
 
     client.cancel().await.unwrap();
     let _ = shutdown_tx.send(());

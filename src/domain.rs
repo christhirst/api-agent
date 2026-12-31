@@ -369,6 +369,8 @@ pub enum ToolMetadata {
         method: String,
         input_type: String,
         output_type: String,
+        #[serde(default)]
+        is_server_streaming: bool,
     },
     Mcp {
         tool_name: String,
@@ -509,6 +511,8 @@ pub struct RunAgentInput {
     pub max_steps: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -536,6 +540,17 @@ pub enum AgentEvent {
         tool_name: String,
         protocol: Protocol,
         arguments: Value,
+        timestamp: DateTime<Utc>,
+    },
+    ToolCallProgress {
+        run_id: String,
+        session_id: String,
+        call_id: String,
+        app_id: String,
+        app_slug: String,
+        tool_name: String,
+        elapsed_ms: u64,
+        message: String,
         timestamp: DateTime<Utc>,
     },
     ToolCallCompleted {
@@ -574,6 +589,7 @@ impl AgentEvent {
             Self::RunStarted { .. } => "run_started",
             Self::Thinking { .. } => "thinking",
             Self::ToolCallStarted { .. } => "tool_call_started",
+            Self::ToolCallProgress { .. } => "tool_call_progress",
             Self::ToolCallCompleted { .. } => "tool_call_completed",
             Self::Completed { .. } => "completed",
             Self::Failed { .. } => "failed",
@@ -585,6 +601,7 @@ impl AgentEvent {
             Self::RunStarted { run_id, .. }
             | Self::Thinking { run_id, .. }
             | Self::ToolCallStarted { run_id, .. }
+            | Self::ToolCallProgress { run_id, .. }
             | Self::ToolCallCompleted { run_id, .. }
             | Self::Completed { run_id, .. }
             | Self::Failed { run_id, .. } => run_id,
@@ -596,6 +613,7 @@ impl AgentEvent {
             Self::RunStarted { session_id, .. }
             | Self::Thinking { session_id, .. }
             | Self::ToolCallStarted { session_id, .. }
+            | Self::ToolCallProgress { session_id, .. }
             | Self::ToolCallCompleted { session_id, .. }
             | Self::Completed { session_id, .. }
             | Self::Failed { session_id, .. } => session_id,
@@ -607,6 +625,7 @@ impl AgentEvent {
             Self::RunStarted { timestamp, .. }
             | Self::Thinking { timestamp, .. }
             | Self::ToolCallStarted { timestamp, .. }
+            | Self::ToolCallProgress { timestamp, .. }
             | Self::ToolCallCompleted { timestamp, .. }
             | Self::Completed { timestamp, .. }
             | Self::Failed { timestamp, .. } => *timestamp,

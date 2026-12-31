@@ -85,6 +85,7 @@ pub struct LlmConfig {
     pub model: String,
     pub max_steps: usize,
     pub temperature: Option<f32>,
+    pub timeout_secs: u64,
 }
 
 impl Default for LlmConfig {
@@ -93,8 +94,9 @@ impl Default for LlmConfig {
             base_url: "https://api.openai.com/v1".to_string(),
             api_key: None,
             model: "gpt-4o-mini".to_string(),
-            max_steps: 10,
+            max_steps: 20,
             temperature: None,
+            timeout_secs: 180,
         }
     }
 }
@@ -177,6 +179,10 @@ pub struct CliArgs {
     /// Optional default sampling temperature
     #[arg(long, env = "LLM_TEMPERATURE")]
     pub llm_temperature: Option<f32>,
+
+    /// HTTP request timeout in seconds for LLM chat completions
+    #[arg(long, env = "LLM_TIMEOUT_SECS")]
+    pub llm_timeout_secs: Option<u64>,
 
     /// Allowed CORS origins (comma-separated, or "*" for any)
     #[arg(long, env = "CORS_ORIGINS")]
@@ -296,6 +302,9 @@ impl AppConfig {
         if let Some(v) = cli.llm_temperature {
             self.llm.temperature = Some(v);
         }
+        if let Some(v) = cli.llm_timeout_secs {
+            self.llm.timeout_secs = v;
+        }
     }
 
     /// Returns the effective SurrealDB endpoint URL after applying `surreal.storage`.
@@ -342,7 +351,8 @@ mod tests {
         assert_eq!(cfg.surreal.password, None);
         assert_eq!(cfg.llm.base_url, "https://api.openai.com/v1");
         assert_eq!(cfg.llm.model, "gpt-4o-mini");
-        assert_eq!(cfg.llm.max_steps, 10);
+        assert_eq!(cfg.llm.max_steps, 20);
+        assert_eq!(cfg.llm.timeout_secs, 180);
         assert_eq!(cfg.llm.api_key, None);
         assert_eq!(cfg.llm.temperature, None);
     }
@@ -421,7 +431,11 @@ temperature = 0.5
             "ws://env:8000".to_string(),
         );
         map.insert("API_AGENT__LLM__API_KEY".to_string(), "sk-env".to_string());
-        map.insert("API_AGENT__LLM__MAX_STEPS".to_string(), "20".to_string());
+        map.insert("API_AGENT__LLM__MAX_STEPS".to_string(), "25".to_string());
+        map.insert(
+            "API_AGENT__LLM__TIMEOUT_SECS".to_string(),
+            "240".to_string(),
+        );
         let env_source = Environment::with_prefix("API_AGENT")
             .separator("__")
             .try_parsing(true)
@@ -432,18 +446,21 @@ temperature = 0.5
         assert!(cfg.server.mcp_stdio);
         assert_eq!(cfg.surreal.url, "ws://env:8000");
         assert_eq!(cfg.llm.api_key.as_deref(), Some("sk-env"));
-        assert_eq!(cfg.llm.max_steps, 20);
+        assert_eq!(cfg.llm.max_steps, 25);
+        assert_eq!(cfg.llm.timeout_secs, 240);
 
         let cli = CliArgs {
             surreal_url: Some("mem://".to_string()),
             storage: Some(StorageMode::Remote),
             llm_model: Some("cli-model".to_string()),
+            llm_timeout_secs: Some(300),
             mcp_stdio: Some(false),
             ..CliArgs::default()
         };
         cfg.apply_cli(&cli);
         assert_eq!(cfg.effective_surreal_url(), "mem://");
         assert_eq!(cfg.llm.model, "cli-model");
+        assert_eq!(cfg.llm.timeout_secs, 300);
         assert!(!cfg.server.mcp_stdio);
         assert_eq!(cfg.llm.api_key.as_deref(), Some("sk-env"));
     }
@@ -457,5 +474,26 @@ temperature = 0.5
 
         cfg.surreal.data_dir = "mem://".to_string();
         assert_eq!(cfg.effective_surreal_url(), "mem://");
+    }
+
+    #[test]
+    fn cli_parses_llm_timeout_secs() {
+        let cli = CliArgs::try_parse_from([
+            "api-agent",
+            "--llm-timeout-secs",
+            "300",
+            "--llm-max-steps",
+            "25",
+        ])
+        .unwrap();
+        assert_eq!(cli.llm_timeout_secs, Some(300));
+        assert_eq!(cli.llm_max_steps, Some(25));
+
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.llm.max_steps, 20);
+        assert_eq!(cfg.llm.timeout_secs, 180);
+        cfg.apply_cli(&cli);
+        assert_eq!(cfg.llm.max_steps, 25);
+        assert_eq!(cfg.llm.timeout_secs, 300);
     }
 }

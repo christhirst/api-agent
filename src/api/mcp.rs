@@ -37,6 +37,9 @@ pub struct RunAgentParams {
     /// Optional LLM model override for this run.
     #[serde(default)]
     pub model: Option<String>,
+    /// Optional additional system instructions appended to the agent system prompt.
+    #[serde(default)]
+    pub system_prompt: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -138,6 +141,7 @@ impl ApiAgentMcpServer {
             app_ids: params.app_ids.unwrap_or_default(),
             max_steps: params.max_steps,
             model: params.model.filter(|s| !s.trim().is_empty()),
+            system_prompt: params.system_prompt.filter(|s| !s.trim().is_empty()),
         };
         match self.services.agent.run_agent(input).await {
             Ok(run) => json_ok(&run),

@@ -378,6 +378,7 @@ fn sample_tool(app: &ManagedApp, name: &str, desc: &str) -> DiscoveredTool {
             method: name.to_string(),
             input_type: "Req".to_string(),
             output_type: "Resp".to_string(),
+            is_server_streaming: false,
         },
         Protocol::Mcp => ToolMetadata::Mcp {
             tool_name: name.to_string(),
@@ -638,7 +639,61 @@ fn openai_client_from_config_validates_fields() {
     ));
 
     let cfg = AppConfig::default();
-    assert!(OpenAiCompatClient::from_config(&cfg).is_ok());
+    let client = OpenAiCompatClient::from_config(&cfg).unwrap();
+    assert_eq!(client.timeout_secs(), 180);
+
+    let mut custom_cfg = AppConfig::default();
+    custom_cfg.llm.timeout_secs = 45;
+    let custom_client = OpenAiCompatClient::from_config(&custom_cfg).unwrap();
+    assert_eq!(custom_client.timeout_secs(), 45);
+}
+
+#[tokio::test]
+async fn openai_client_from_config_enforces_timeout_secs() {
+    let slow_router = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "choices": [{
+                        "finish_reason": "stop",
+                        "message": { "role": "assistant", "content": "too late" }
+                    }]
+                })),
+            )
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, slow_router).await.unwrap();
+    });
+
+    let mut cfg = AppConfig::default();
+    cfg.llm.base_url = format!("http://{addr}/v1");
+    cfg.llm.timeout_secs = 1;
+    let client = OpenAiCompatClient::from_config(&cfg).unwrap();
+    let err = client
+        .chat_completion(LlmChatRequest {
+            model: "test".to_string(),
+            messages: vec![ChatMessage {
+                role: ChatRole::User,
+                content: Some("ping".to_string()),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                name: None,
+            }],
+            tools: Vec::new(),
+            temperature: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AppError::Llm(ref msg) if msg.contains("LLM request failed")),
+        "expected timeout error, got {err:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -720,6 +775,7 @@ async fn orchestrator_multi_step_across_two_apps_and_session_reuse() {
             app_ids: Vec::new(),
             max_steps: None,
             model: None,
+            system_prompt: None,
         })
         .await
         .unwrap();
@@ -758,6 +814,7 @@ async fn orchestrator_multi_step_across_two_apps_and_session_reuse() {
             app_ids: Vec::new(),
             max_steps: None,
             model: None,
+            system_prompt: None,
         })
         .await
         .unwrap();
@@ -785,18 +842,26 @@ async fn orchestrator_multi_step_across_two_apps_and_session_reuse() {
 #[tokio::test]
 async fn orchestrator_recovers_from_tool_errors_and_invalid_json_and_truncates() {
     let repo = MockRepo::default();
-    let big_payload = format!("{}😀", "x".repeat(40_000));
+    let medium_payload = "m".repeat(40_000);
+    let medium_clone = medium_payload.clone();
+    let big_payload = format!("{}😀", "x".repeat(70_000));
     let big_clone = big_payload.clone();
 
     let dispatcher = Arc::new(MockDispatcher::new(
         |app| {
             Ok(vec![
                 sample_tool(app, "fail_tool", "Always fails"),
+                sample_tool(app, "medium_tool", "Returns 40KB payload"),
                 sample_tool(app, "big_tool", "Returns huge payload"),
             ])
         },
         move |_app, tool, _args| match tool.name.as_str() {
             "fail_tool" => Err(AppError::Connector("upstream 503".to_string())),
+            "medium_tool" => Ok(ToolExecutionResult {
+                output: Value::String(medium_clone.clone()),
+                is_error: false,
+                error: None,
+            }),
             "big_tool" => Ok(ToolExecutionResult {
                 output: Value::String(big_clone.clone()),
                 is_error: false,
@@ -818,6 +883,11 @@ async fn orchestrator_recovers_from_tool_errors_and_invalid_json_and_truncates()
             ToolCallSpec {
                 id: "err2".to_string(),
                 name: "ops__fail_tool".to_string(),
+                arguments: "{}".to_string(),
+            },
+            ToolCallSpec {
+                id: "med1".to_string(),
+                name: "ops__medium_tool".to_string(),
                 arguments: "{}".to_string(),
             },
             ToolCallSpec {
@@ -852,12 +922,13 @@ async fn orchestrator_recovers_from_tool_errors_and_invalid_json_and_truncates()
             app_ids: Vec::new(),
             max_steps: None,
             model: None,
+            system_prompt: None,
         })
         .await
         .unwrap();
 
     assert_eq!(run.status, RunStatus::Completed);
-    assert_eq!(run.tool_calls.len(), 4);
+    assert_eq!(run.tool_calls.len(), 5);
     assert!(!run.tool_calls[0].success); // invalid JSON
     assert!(
         run.tool_calls[0]
@@ -868,11 +939,22 @@ async fn orchestrator_recovers_from_tool_errors_and_invalid_json_and_truncates()
     );
     assert!(!run.tool_calls[1].success); // connector error
     assert!(run.tool_calls[1].error.as_deref().unwrap().contains("503"));
-    assert!(run.tool_calls[2].success); // huge payload succeeded
-    assert!(!run.tool_calls[3].success); // unknown tool
+    assert!(run.tool_calls[2].success); // 40KB payload succeeded
+    assert!(run.tool_calls[3].success); // huge payload succeeded
+    assert!(!run.tool_calls[4].success); // unknown tool
 
-    // Check truncation in second LLM request
+    // Check truncation in second LLM request (64 KiB cap preserves 40KB, truncates 70KB)
     let req2 = &llm.requests()[1];
+    let med_tool_msg = req2
+        .messages
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("med1"))
+        .unwrap();
+    assert_eq!(
+        med_tool_msg.content.as_deref(),
+        Some(medium_payload.as_str())
+    );
+
     let big_tool_msg = req2
         .messages
         .iter()
@@ -922,6 +1004,7 @@ async fn orchestrator_max_steps_exhaustion_marks_run_failed() {
             app_ids: Vec::new(),
             max_steps: Some(2),
             model: None,
+            system_prompt: None,
         })
         .await
         .unwrap();
@@ -963,6 +1046,7 @@ async fn orchestrator_llm_error_marks_run_failed_and_emits_event() {
             app_ids: Vec::new(),
             max_steps: None,
             model: None,
+            system_prompt: None,
         })
         .await
         .unwrap_err();
@@ -982,6 +1066,7 @@ async fn orchestrator_llm_error_marks_run_failed_and_emits_event() {
             app_ids: Vec::new(),
             max_steps: None,
             model: None,
+            system_prompt: None,
         })
         .await
         .unwrap();
@@ -1155,6 +1240,7 @@ async fn orchestrator_stream_agent_emits_live_event_sequence() {
             app_ids: vec!["echo-app".to_string()],
             max_steps: None,
             model: None,
+            system_prompt: None,
         })
         .await
         .unwrap();
@@ -1189,6 +1275,7 @@ async fn orchestrator_stream_agent_emits_live_event_sequence() {
                 app_ids: Vec::new(),
                 max_steps: None,
                 model: None,
+                system_prompt: None,
             })
             .await,
         Err(AppError::BadRequest(_))
@@ -1201,8 +1288,245 @@ async fn orchestrator_stream_agent_emits_live_event_sequence() {
                 app_ids: Vec::new(),
                 max_steps: None,
                 model: None,
+                system_prompt: None,
             })
             .await,
         Err(AppError::NotFound(_))
     ));
+}
+
+#[tokio::test]
+async fn orchestrator_appends_system_prompt_without_polluting_user_message_or_title() {
+    let repo = MockRepo::default();
+    let dispatcher = Arc::new(MockDispatcher::new(
+        |_| Ok(Vec::new()),
+        |_, _, _| unreachable!(),
+    ));
+    let llm = MockLlm::default();
+    llm.push_ok(Some("Dashboard created."), Vec::new());
+
+    let orchestrator = AgentOrchestrator::new(
+        Arc::new(repo),
+        dispatcher,
+        Arc::new(llm.clone()),
+        test_config(),
+    );
+
+    let run = orchestrator
+        .run_agent(RunAgentInput {
+            prompt: "Build a sales dashboard".to_string(),
+            session_id: None,
+            app_ids: Vec::new(),
+            max_steps: None,
+            model: None,
+            system_prompt: Some(
+                "  Always query SurrealDB namespace solidflow first.  ".to_string(),
+            ),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(run.status, RunStatus::Completed);
+    assert_eq!(run.prompt, "Build a sales dashboard");
+
+    let reqs = llm.requests();
+    assert_eq!(reqs.len(), 1);
+    let sys_msg = &reqs[0].messages[0];
+    assert_eq!(sys_msg.role, ChatRole::System);
+    let sys_content = sys_msg.content.as_deref().unwrap();
+    assert!(sys_content.contains("autonomous API management agent"));
+    assert!(sys_content.contains("Always query SurrealDB namespace solidflow first."));
+    assert!(!sys_content.ends_with(' '));
+
+    let user_msg = &reqs[0].messages[1];
+    assert_eq!(user_msg.role, ChatRole::User);
+    assert_eq!(user_msg.content.as_deref(), Some("Build a sales dashboard"));
+
+    let session = orchestrator.get_session(&run.session_id).await.unwrap();
+    assert_eq!(session.title.as_deref(), Some("Build a sales dashboard"));
+    assert!(session.messages.iter().all(|m| {
+        !m.content
+            .as_deref()
+            .unwrap_or("")
+            .contains("Always query SurrealDB namespace solidflow first.")
+    }));
+}
+
+struct SlowMockDispatcher {
+    delay: std::time::Duration,
+}
+
+#[async_trait]
+impl ToolDispatcher for SlowMockDispatcher {
+    async fn discover_tools(&self, app: &ManagedApp) -> AppResult<Vec<DiscoveredTool>> {
+        Ok(vec![sample_tool(app, "deep_research", "Long research RPC")])
+    }
+
+    async fn invoke(
+        &self,
+        _app: &ManagedApp,
+        _tool: &DiscoveredTool,
+        args: Value,
+    ) -> AppResult<ToolExecutionResult> {
+        tokio::time::sleep(self.delay).await;
+        Ok(ToolExecutionResult {
+            output: json!({ "done": true, "args": args }),
+            is_error: false,
+            error: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn orchestrator_emits_tool_call_progress_events_during_slow_tool_calls() {
+    let repo = MockRepo::default();
+    let dispatcher = Arc::new(SlowMockDispatcher {
+        delay: std::time::Duration::from_millis(120),
+    });
+    let llm = MockLlm::default();
+    llm.push_ok(
+        None,
+        vec![ToolCallSpec {
+            id: "slow_call_1".to_string(),
+            name: "ai-agent__deep_research".to_string(),
+            arguments: json!({"topic": "energy"}).to_string(),
+        }],
+    );
+    llm.push_ok(Some("Research complete."), Vec::new());
+
+    let orchestrator =
+        AgentOrchestrator::new(Arc::new(repo), dispatcher, Arc::new(llm), test_config())
+            .with_tool_progress_interval(std::time::Duration::from_millis(30));
+
+    orchestrator
+        .register_app(make_grpc_app_input("ai-agent"))
+        .await
+        .unwrap();
+
+    let stream = orchestrator
+        .stream_agent(RunAgentInput {
+            prompt: "Research energy".to_string(),
+            session_id: None,
+            app_ids: vec!["ai-agent".to_string()],
+            max_steps: None,
+            model: None,
+            system_prompt: None,
+        })
+        .await
+        .unwrap();
+
+    let events: Vec<AgentEvent> = stream.map(|r| r.unwrap()).collect().await;
+    let progress_events: Vec<&AgentEvent> = events
+        .iter()
+        .filter(|e| e.event_type() == "tool_call_progress")
+        .collect();
+    assert!(
+        !progress_events.is_empty(),
+        "expected at least one tool_call_progress event, got: {events:?}"
+    );
+
+    let first_progress = progress_events[0];
+    let serialized = serde_json::to_value(first_progress).unwrap();
+    assert_eq!(serialized["event"], "tool_call_progress");
+    assert_eq!(serialized["call_id"], "slow_call_1");
+    assert_eq!(serialized["app_slug"], "ai-agent");
+    assert_eq!(serialized["tool_name"], "deep_research");
+    assert!(serialized["elapsed_ms"].as_u64().unwrap() > 0);
+    assert!(
+        serialized["message"]
+            .as_str()
+            .unwrap()
+            .contains("Running ai-agent/deep_research")
+    );
+    let roundtrip: AgentEvent = serde_json::from_value(serialized).unwrap();
+    assert_eq!(&roundtrip, first_progress);
+
+    let started_pos = events
+        .iter()
+        .position(|e| e.event_type() == "tool_call_started")
+        .unwrap();
+    let progress_pos = events
+        .iter()
+        .position(|e| e.event_type() == "tool_call_progress")
+        .unwrap();
+    let completed_pos = events
+        .iter()
+        .position(|e| e.event_type() == "tool_call_completed")
+        .unwrap();
+    assert!(started_pos < progress_pos && progress_pos < completed_pos);
+    assert_eq!(events.last().unwrap().event_type(), "completed");
+}
+
+#[tokio::test]
+async fn orchestrator_continues_and_persists_run_when_stream_consumer_disconnects() {
+    let repo = MockRepo::default();
+    let dispatcher = Arc::new(SlowMockDispatcher {
+        delay: std::time::Duration::from_millis(80),
+    });
+    let llm = MockLlm::default();
+    llm.push_ok(
+        None,
+        vec![ToolCallSpec {
+            id: "disconnect_call_1".to_string(),
+            name: "ai-agent__deep_research".to_string(),
+            arguments: json!({"topic": "resilience"}).to_string(),
+        }],
+    );
+    llm.push_ok(Some("Finished after client disconnected."), Vec::new());
+
+    let orchestrator =
+        AgentOrchestrator::new(Arc::new(repo), dispatcher, Arc::new(llm), test_config())
+            .with_tool_progress_interval(std::time::Duration::from_millis(25));
+
+    orchestrator
+        .register_app(make_grpc_app_input("ai-agent"))
+        .await
+        .unwrap();
+
+    let mut stream = orchestrator
+        .stream_agent(RunAgentInput {
+            prompt: "Run slow job".to_string(),
+            session_id: None,
+            app_ids: vec!["ai-agent".to_string()],
+            max_steps: None,
+            model: None,
+            system_prompt: None,
+        })
+        .await
+        .unwrap();
+
+    // Read the first event to get run_id & session_id, then drop the stream mid-run.
+    let first = stream.next().await.unwrap().unwrap();
+    assert_eq!(first.event_type(), "run_started");
+    let run_id = first.run_id().to_string();
+    let session_id = first.session_id().to_string();
+    drop(stream);
+
+    // Poll until background task completes and persists.
+    let mut final_run = None;
+    for _ in 0..40 {
+        let run = orchestrator.get_run(&run_id).await.unwrap();
+        if run.status != RunStatus::Running {
+            final_run = Some(run);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let persisted_run = final_run.expect("run did not finish after stream disconnect");
+    assert_eq!(persisted_run.status, RunStatus::Completed);
+    assert_eq!(
+        persisted_run.final_response.as_deref(),
+        Some("Finished after client disconnected.")
+    );
+    assert_eq!(persisted_run.tool_calls.len(), 1);
+    assert!(persisted_run.tool_calls[0].success);
+
+    let persisted_session = orchestrator.get_session(&session_id).await.unwrap();
+    assert!(
+        persisted_session
+            .messages
+            .iter()
+            .any(|m| m.content.as_deref() == Some("Finished after client disconnected."))
+    );
 }

@@ -24,6 +24,7 @@ message RunAgentRequest {
   repeated string app_ids = 3;
   optional uint32 max_steps = 4;
   optional string model = 5;
+  optional string system_prompt = 6;
 }
 
 message AgentEventProto {
@@ -45,6 +46,7 @@ message AgentEventProto {
   optional string final_response = 16;
   string timestamp = 17;
   optional string payload_json = 18;
+  optional uint64 elapsed_ms = 19;
 }
 
 message ToolCallRecordProto {

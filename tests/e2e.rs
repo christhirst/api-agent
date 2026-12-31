@@ -747,6 +747,7 @@ async fn full_vertical_slice_http_grpc_mcp_surrealkv() {
             app_ids: vec![],
             max_steps: None,
             model: None,
+            system_prompt: None,
         }))
         .await
         .unwrap()

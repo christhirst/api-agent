@@ -26,7 +26,7 @@ use tonic::{Request, Response, Status};
 use api_agent::connectors::{ConnectorRegistry, GrpcConnector, HttpConnector, McpConnector};
 use api_agent::domain::{
     AppProtocolConfig, AuthConfig, GrpcAppConfig, HttpAppConfig, HttpOperationDef, ManagedApp,
-    McpAppConfig, McpTransport, Protocol,
+    McpAppConfig, McpTransport, Protocol, ToolMetadata,
 };
 use api_agent::proto::api_agent_service_server::{ApiAgentService, ApiAgentServiceServer};
 use api_agent::proto::{
@@ -354,9 +354,69 @@ impl ApiAgentService for MockGrpcService {
 
     async fn stream_agent(
         &self,
-        _request: Request<RunAgentRequest>,
+        request: Request<RunAgentRequest>,
     ) -> Result<Response<Self::StreamAgentStream>, Status> {
-        Err(Status::unimplemented("not implemented in mock"))
+        let prompt = request.into_inner().prompt;
+        let (tx, rx) = tokio::sync::mpsc::channel(256);
+
+        tokio::spawn(async move {
+            match prompt.as_str() {
+                "truncate" => {
+                    for i in 1..=205u32 {
+                        let ev = AgentEventProto {
+                            event_type: "thinking".to_string(),
+                            run_id: "run-trunc".to_string(),
+                            session_id: "sess-trunc".to_string(),
+                            step: Some(i),
+                            message: Some(format!("frame {i}")),
+                            timestamp: "2026-01-01T00:00:00Z".to_string(),
+                            ..Default::default()
+                        };
+                        if tx.send(Ok(ev)).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                "stream_error" => {
+                    let _ = tx
+                        .send(Ok(AgentEventProto {
+                            event_type: "run_started".to_string(),
+                            run_id: "run-err".to_string(),
+                            session_id: "sess-err".to_string(),
+                            timestamp: "2026-01-01T00:00:00Z".to_string(),
+                            ..Default::default()
+                        }))
+                        .await;
+                    let _ = tx.send(Err(Status::internal("mid-stream failure"))).await;
+                }
+                other => {
+                    let frames = vec![
+                        AgentEventProto {
+                            event_type: "run_started".to_string(),
+                            run_id: "run-stream".to_string(),
+                            session_id: "sess-stream".to_string(),
+                            timestamp: "2026-01-01T00:00:00Z".to_string(),
+                            ..Default::default()
+                        },
+                        AgentEventProto {
+                            event_type: "completed".to_string(),
+                            run_id: "run-stream".to_string(),
+                            session_id: "sess-stream".to_string(),
+                            final_response: Some(format!("Streamed: {other}")),
+                            timestamp: "2026-01-01T00:00:01Z".to_string(),
+                            ..Default::default()
+                        },
+                    ];
+                    for ev in frames {
+                        if tx.send(Ok(ev)).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(Response::new(ReceiverStream::new(rx)))
     }
 
     async fn register_app(
@@ -410,9 +470,10 @@ impl ApiAgentService for MockGrpcService {
 
     async fn delete_app(
         &self,
-        _request: Request<DeleteAppRequest>,
+        request: Request<DeleteAppRequest>,
     ) -> Result<Response<DeleteResponse>, Status> {
-        Err(Status::unimplemented("not implemented in mock"))
+        let id = request.into_inner().id_or_slug;
+        Ok(Response::new(DeleteResponse { deleted: false, id }))
     }
 
     async fn discover_app_tools(
@@ -520,9 +581,85 @@ async fn grpc_connector_discovers_via_reflection_v1_and_invokes() {
         names.contains(&"ApiAgentService_ListApps"),
         "tools: {names:?}"
     );
-    // Streaming RPC and reflection services must be skipped.
-    assert!(!names.iter().any(|n| n.contains("StreamAgent")));
+    // Server-streaming RPCs must be discovered; reflection services must be skipped.
+    assert!(
+        names.contains(&"ApiAgentService_StreamAgent"),
+        "expected server-streaming StreamAgent in {names:?}"
+    );
     assert!(!names.iter().any(|n| n.contains("reflection")));
+
+    let stream_tool = tools
+        .iter()
+        .find(|t| t.name == "ApiAgentService_StreamAgent")
+        .unwrap();
+    assert!(matches!(
+        &stream_tool.metadata,
+        ToolMetadata::Grpc {
+            is_server_streaming: true,
+            ..
+        }
+    ));
+    assert!(stream_tool.description.contains("server-streaming"));
+
+    // Verify proto3 default scalars (false, "", 0) are preserved while unset optional fields stay omitted.
+    let delete_tool = tools
+        .iter()
+        .find(|t| t.name == "ApiAgentService_DeleteApp")
+        .unwrap();
+    let del_res = connector
+        .invoke(&app, delete_tool, json!({ "id_or_slug": "" }))
+        .await
+        .unwrap();
+    assert!(!del_res.is_error, "unexpected error: {:?}", del_res.error);
+    assert_eq!(del_res.output["deleted"], false);
+    assert_eq!(del_res.output["id"], "");
+
+    // Invoke server-streaming RPC and verify collected envelope + unset optional omission.
+    let stream_res = connector
+        .invoke(&app, stream_tool, json!({ "prompt": "hello stream" }))
+        .await
+        .unwrap();
+    assert!(
+        !stream_res.is_error,
+        "unexpected error: {:?}",
+        stream_res.error
+    );
+    assert_eq!(stream_res.output["total_items"], 2);
+    assert_eq!(stream_res.output["truncated"], false);
+    assert_eq!(
+        stream_res.output["stream_items"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(stream_res.output["last_item"]["event_type"], "completed");
+    assert_eq!(
+        stream_res.output["last_item"]["final_response"],
+        "Streamed: hello stream"
+    );
+    assert!(stream_res.output["last_item"].get("error").is_none());
+    assert!(stream_res.output["last_item"].get("elapsed_ms").is_none());
+
+    // Invoke server-streaming RPC with >200 frames to verify cap & truncated flag.
+    let trunc_res = connector
+        .invoke(&app, stream_tool, json!({ "prompt": "truncate" }))
+        .await
+        .unwrap();
+    assert!(
+        !trunc_res.is_error,
+        "unexpected error: {:?}",
+        trunc_res.error
+    );
+    assert_eq!(trunc_res.output["total_items"], 200);
+    assert_eq!(trunc_res.output["truncated"], true);
+    assert_eq!(trunc_res.output["last_item"]["step"], 200);
+
+    // Mid-stream gRPC error surfaces is_error=true while preserving received items.
+    let stream_err_res = connector
+        .invoke(&app, stream_tool, json!({ "prompt": "stream_error" }))
+        .await
+        .unwrap();
+    assert!(stream_err_res.is_error);
+    assert_eq!(stream_err_res.output["status"], "Internal");
+    assert_eq!(stream_err_res.output["total_items"], 1);
 
     let get_app_tool = tools
         .iter()
@@ -616,6 +753,242 @@ async fn grpc_connector_supports_inline_descriptor_set() {
         .unwrap();
     assert!(!res.is_error);
     assert_eq!(res.output["slug"], "inline");
+}
+
+#[tokio::test]
+async fn grpc_connector_extracts_proto_doc_comments_and_skips_client_streaming() {
+    use prost::Message as _;
+    use prost_types::{
+        DescriptorProto, EnumDescriptorProto, EnumValueDescriptorProto, FieldDescriptorProto,
+        FileDescriptorProto, FileDescriptorSet, MethodDescriptorProto, ServiceDescriptorProto,
+        SourceCodeInfo, field_descriptor_proto, source_code_info,
+    };
+
+    let fdp = FileDescriptorProto {
+        name: Some("research.proto".to_string()),
+        package: Some("acme.research.v1".to_string()),
+        syntax: Some("proto3".to_string()),
+        enum_type: vec![EnumDescriptorProto {
+            name: Some("Depth".to_string()),
+            value: vec![
+                EnumValueDescriptorProto {
+                    name: Some("DEPTH_UNSPECIFIED".to_string()),
+                    number: Some(0),
+                    ..Default::default()
+                },
+                EnumValueDescriptorProto {
+                    name: Some("DEPTH_DEEP".to_string()),
+                    number: Some(1),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }],
+        message_type: vec![
+            DescriptorProto {
+                name: Some("ResearchRequest".to_string()),
+                field: vec![
+                    FieldDescriptorProto {
+                        name: Some("query".to_string()),
+                        number: Some(1),
+                        label: Some(field_descriptor_proto::Label::Optional as i32),
+                        r#type: Some(field_descriptor_proto::Type::String as i32),
+                        json_name: Some("query".to_string()),
+                        ..Default::default()
+                    },
+                    FieldDescriptorProto {
+                        name: Some("tags".to_string()),
+                        number: Some(2),
+                        label: Some(field_descriptor_proto::Label::Repeated as i32),
+                        r#type: Some(field_descriptor_proto::Type::String as i32),
+                        json_name: Some("tags".to_string()),
+                        ..Default::default()
+                    },
+                    FieldDescriptorProto {
+                        name: Some("depth".to_string()),
+                        number: Some(3),
+                        label: Some(field_descriptor_proto::Label::Optional as i32),
+                        r#type: Some(field_descriptor_proto::Type::Enum as i32),
+                        type_name: Some(".acme.research.v1.Depth".to_string()),
+                        json_name: Some("depth".to_string()),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            DescriptorProto {
+                name: Some("ResearchResponse".to_string()),
+                field: vec![FieldDescriptorProto {
+                    name: Some("summary".to_string()),
+                    number: Some(1),
+                    label: Some(field_descriptor_proto::Label::Optional as i32),
+                    r#type: Some(field_descriptor_proto::Type::String as i32),
+                    json_name: Some("summary".to_string()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ],
+        service: vec![ServiceDescriptorProto {
+            name: Some("ResearchService".to_string()),
+            method: vec![
+                MethodDescriptorProto {
+                    name: Some("RunResearch".to_string()),
+                    input_type: Some(".acme.research.v1.ResearchRequest".to_string()),
+                    output_type: Some(".acme.research.v1.ResearchResponse".to_string()),
+                    client_streaming: Some(false),
+                    server_streaming: Some(false),
+                    ..Default::default()
+                },
+                MethodDescriptorProto {
+                    name: Some("StreamResearch".to_string()),
+                    input_type: Some(".acme.research.v1.ResearchRequest".to_string()),
+                    output_type: Some(".acme.research.v1.ResearchResponse".to_string()),
+                    client_streaming: Some(false),
+                    server_streaming: Some(true),
+                    ..Default::default()
+                },
+                MethodDescriptorProto {
+                    name: Some("UploadChunks".to_string()),
+                    input_type: Some(".acme.research.v1.ResearchRequest".to_string()),
+                    output_type: Some(".acme.research.v1.ResearchResponse".to_string()),
+                    client_streaming: Some(true),
+                    server_streaming: Some(false),
+                    ..Default::default()
+                },
+                MethodDescriptorProto {
+                    name: Some("BidiChat".to_string()),
+                    input_type: Some(".acme.research.v1.ResearchRequest".to_string()),
+                    output_type: Some(".acme.research.v1.ResearchResponse".to_string()),
+                    client_streaming: Some(true),
+                    server_streaming: Some(true),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }],
+        source_code_info: Some(SourceCodeInfo {
+            location: vec![
+                // Service comment: [6, 0]
+                source_code_info::Location {
+                    path: vec![6, 0],
+                    leading_comments: Some(" Deep research orchestration service.\n".to_string()),
+                    ..Default::default()
+                },
+                // Method 0 (RunResearch): [6, 0, 2, 0]
+                source_code_info::Location {
+                    path: vec![6, 0, 2, 0],
+                    leading_comments: Some(" Runs a deep research query.\n".to_string()),
+                    trailing_comments: Some(" Returns synthesized summary.\n".to_string()),
+                    ..Default::default()
+                },
+                // Message 0 (ResearchRequest): [4, 0]
+                source_code_info::Location {
+                    path: vec![4, 0],
+                    leading_comments: Some(" Parameters for a research request.\n".to_string()),
+                    ..Default::default()
+                },
+                // Field 0 (query): [4, 0, 2, 0]
+                source_code_info::Location {
+                    path: vec![4, 0, 2, 0],
+                    leading_comments: Some(" Natural-language topic to investigate.\n".to_string()),
+                    ..Default::default()
+                },
+                // Field 1 (tags): [4, 0, 2, 1]
+                source_code_info::Location {
+                    path: vec![4, 0, 2, 1],
+                    trailing_comments: Some(" Optional domain tags.\n".to_string()),
+                    ..Default::default()
+                },
+                // Field 2 (depth): [4, 0, 2, 2]
+                source_code_info::Location {
+                    path: vec![4, 0, 2, 2],
+                    leading_comments: Some(" Desired research depth.\n".to_string()),
+                    ..Default::default()
+                },
+                // Enum 0 (Depth): [5, 0]
+                source_code_info::Location {
+                    path: vec![5, 0],
+                    leading_comments: Some(" Research thoroughness level.\n".to_string()),
+                    ..Default::default()
+                },
+            ],
+        }),
+        ..Default::default()
+    };
+
+    let fds = FileDescriptorSet { file: vec![fdp] };
+    let b64 = BASE64.encode(fds.encode_to_vec());
+
+    let app = make_app(
+        "app-grpc-docs",
+        "research-grpc",
+        AppProtocolConfig::Grpc(GrpcAppConfig {
+            endpoint: "http://127.0.0.1:50099".to_string(),
+            use_tls: false,
+            use_reflection: false,
+            descriptor_set_base64: Some(b64),
+            default_metadata: BTreeMap::new(),
+            auth: None,
+            timeout_secs: Some(300),
+        }),
+    );
+
+    let tools = GrpcConnector::new().discover_tools(&app).await.unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "ResearchService_RunResearch",
+            "ResearchService_StreamResearch",
+        ]
+    );
+
+    let run_tool = tools
+        .iter()
+        .find(|t| t.name == "ResearchService_RunResearch")
+        .unwrap();
+    assert!(run_tool.description.contains("Runs a deep research query."));
+    assert!(
+        run_tool
+            .description
+            .contains("Returns synthesized summary.")
+    );
+    assert_eq!(
+        run_tool.input_schema["description"],
+        "Parameters for a research request."
+    );
+    assert_eq!(
+        run_tool.input_schema["properties"]["query"]["description"],
+        "Natural-language topic to investigate."
+    );
+    assert_eq!(
+        run_tool.input_schema["properties"]["tags"]["description"],
+        "Optional domain tags."
+    );
+    let depth_desc = run_tool.input_schema["properties"]["depth"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(depth_desc.contains("Desired research depth."));
+    assert!(depth_desc.contains("Research thoroughness level."));
+
+    let stream_tool = tools
+        .iter()
+        .find(|t| t.name == "ResearchService_StreamResearch")
+        .unwrap();
+    assert!(
+        stream_tool
+            .description
+            .contains("Deep research orchestration service.")
+    );
+    assert!(stream_tool.description.contains("server-streaming"));
+    assert!(matches!(
+        &stream_tool.metadata,
+        ToolMetadata::Grpc {
+            is_server_streaming: true,
+            ..
+        }
+    ));
 }
 
 // ---------------------------------------------------------------------------

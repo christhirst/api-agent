@@ -130,6 +130,7 @@ fn parse_form_run_input(body: &Bytes) -> AppResult<RunAgentInput> {
     let mut app_ids: Vec<String> = Vec::new();
     let mut max_steps: Option<usize> = None;
     let mut model: Option<String> = None;
+    let mut system_prompt: Option<String> = None;
 
     for (key, value) in pairs {
         match key.as_str() {
@@ -160,6 +161,12 @@ fn parse_form_run_input(body: &Bytes) -> AppResult<RunAgentInput> {
                     model = Some(trimmed.to_string());
                 }
             }
+            "system_prompt" => {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    system_prompt = Some(trimmed.to_string());
+                }
+            }
             _ => {}
         }
     }
@@ -175,6 +182,7 @@ fn parse_form_run_input(body: &Bytes) -> AppResult<RunAgentInput> {
         app_ids,
         max_steps,
         model,
+        system_prompt,
     })
 }
 
@@ -866,7 +874,8 @@ fn build_openapi_spec() -> Value {
                         "session_id": { "type": "string", "nullable": true },
                         "app_ids": { "type": "array", "items": { "type": "string" } },
                         "max_steps": { "type": "integer", "minimum": 1, "nullable": true },
-                        "model": { "type": "string", "nullable": true }
+                        "model": { "type": "string", "nullable": true },
+                        "system_prompt": { "type": "string", "nullable": true }
                     }
                 },
                 "RunAgentFormRequest": {
@@ -877,7 +886,8 @@ fn build_openapi_spec() -> Value {
                         "session_id": { "type": "string" },
                         "app_ids": { "type": "string", "description": "Comma-separated app IDs or slugs" },
                         "max_steps": { "type": "integer", "minimum": 1 },
-                        "model": { "type": "string" }
+                        "model": { "type": "string" },
+                        "system_prompt": { "type": "string" }
                     }
                 },
                 "CreateAppRequest": {

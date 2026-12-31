@@ -184,6 +184,7 @@ fn agent_event_to_proto(event: AgentEvent) -> Result<AgentEventProto, Status> {
         final_response: None,
         timestamp,
         payload_json,
+        elapsed_ms: None,
     };
 
     match event {
@@ -207,6 +208,22 @@ fn agent_event_to_proto(event: AgentEvent) -> Result<AgentEventProto, Status> {
             proto.tool_name = Some(tool_name);
             proto.protocol = Some(protocol.as_str().to_string());
             proto.arguments_json = Some(to_json_string(&arguments, "tool arguments")?);
+        }
+        AgentEvent::ToolCallProgress {
+            call_id,
+            app_id,
+            app_slug,
+            tool_name,
+            elapsed_ms,
+            message,
+            ..
+        } => {
+            proto.call_id = Some(call_id);
+            proto.app_id = Some(app_id);
+            proto.app_slug = Some(app_slug);
+            proto.tool_name = Some(tool_name);
+            proto.elapsed_ms = Some(elapsed_ms);
+            proto.message = Some(message);
         }
         AgentEvent::ToolCallCompleted {
             call_id,
@@ -254,6 +271,7 @@ fn run_request_to_input(req: RunAgentRequest) -> Result<RunAgentInput, Status> {
         app_ids: req.app_ids,
         max_steps: req.max_steps.map(|n| n as usize),
         model: req.model.filter(|s| !s.trim().is_empty()),
+        system_prompt: req.system_prompt.filter(|s| !s.trim().is_empty()),
     })
 }
 
